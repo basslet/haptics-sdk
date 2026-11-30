@@ -72,8 +72,8 @@ fn load_audio_from_source_stream(
     let (track, codec_params) = first_supported_track(format_reader.tracks())
         .ok_or_else(|| "Failed to get default audio track".to_string())?;
 
-    // Gapless trimming stays on (the default): `num_frames` below excludes the encoder's delay and
-    // padding, so the decoder has to remove them.
+    // Gapless trimming stays on (the default): where a file states the encoder's delay and padding,
+    // `num_frames` below excludes them, so the decoder has to remove them.
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(codec_params, &AudioDecoderOptions::default().verify(true))?;
 
