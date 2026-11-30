@@ -72,10 +72,10 @@ fn load_audio_from_source_stream(
     let (track, codec_params) = first_supported_track(format_reader.tracks())
         .ok_or_else(|| "Failed to get default audio track".to_string())?;
 
-    let mut decoder = symphonia::default::get_codecs().make_audio_decoder(
-        codec_params,
-        &AudioDecoderOptions::default().verify(true).gapless(false),
-    )?;
+    // Gapless trimming stays on (the default): `num_frames` below excludes the encoder's delay and
+    // padding, so the decoder has to remove them.
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(codec_params, &AudioDecoderOptions::default().verify(true))?;
 
     let track_id = track.id;
     let sample_rate = codec_params
@@ -193,6 +193,11 @@ mod tests {
             load_audio_data(&data, Some(extension), &MultiChannelBehavior::Downmix).unwrap();
 
         assert_eq!(expected_sample_rate, decoded.sample_rate);
+
+        // The sine is audible from its first samples. A later start means that encoder delay was
+        // kept, and then as much audio is missing at the end.
+        let onset = decoded.data.iter().position(|sample| sample.abs() > 0.01);
+        assert!(onset.is_some_and(|index| index < 10), "onset: {onset:?}");
 
         let expected_sample_count = (expected_duration * expected_sample_rate as f64) as usize;
         let actual_sample_count = decoded.data.len();
