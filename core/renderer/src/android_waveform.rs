@@ -169,7 +169,7 @@ pub fn render_waveform(
         let sample_i32 = min(sample_i32, 255);
         let sample_duration_ms = min(
             (sample_duration * 1000.0) as i64,
-            (remaining_time * 1000.0) as i64,
+            (remaining_time * 1000.0).round() as i64,
         );
         amplitudes.push(sample_i32);
         timings_ms.push(sample_duration_ms);
@@ -342,10 +342,11 @@ mod tests {
                 waveform.amplitudes,
                 vec![expected; waveform.timings_ms.len()]
             );
-            assert!(waveform.timings_ms.iter().sum::<i64>() >= 199);
+            assert_eq!(waveform.timings_ms.iter().sum::<i64>(), 200);
         }
 
-        // Too short to turn the motor off
+        // The limit itself, and just too short for it
+        assert_eq!(render(0.0, 0.08).amplitudes, [0; 8]);
         assert_eq!(render(0.0, 0.07).amplitudes, [1; 7]);
     }
 }
