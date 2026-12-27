@@ -23,7 +23,8 @@ use crate::error::Error;
 /// Each control point defines an amplitude, frequency, and the duration from the previous control
 /// point to this one. The vibrator linearly interpolates between consecutive control points.
 pub struct PwleControlPoint {
-    /// The amplitude of the vibration at this control point, in the range [0.0, 1.0]
+    /// The amplitude of the vibration at this control point, in the range [0.0, 1.0]. An amplitude
+    /// below 1/255 is exactly 0.0.
     pub amplitude: f32,
     /// The frequency of the vibration at this control point, in the range [0.0, 1.0]
     pub frequency: f32,
@@ -95,7 +96,8 @@ fn duration_from_secs(seconds: f32) -> std::result::Result<Duration, Error> {
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[typeshare]
 pub struct PwleRenderSettings {
-    /// The gain to apply to the amplitude values
+    /// The gain to apply to the amplitude values. An envelope amplitude that is below 1/255 after the
+    /// gain becomes 0.0.
     pub gain: f32,
 }
 
@@ -135,6 +137,10 @@ fn interpolate_frequency(frequency_envelope: Option<&[FrequencyBreakpoint]>, tim
 /// Walks through the amplitude envelope breakpoints and outputs them as PWLE control points with
 /// interpolated frequency values. Transient (emphasis) events are collected separately rather than
 /// being emulated as amplitude curve spikes.
+///
+/// A control point amplitude below 1/255 becomes exactly 0.0, however short the silence, because the
+/// system turns the motor off only at exactly 0, and after an envelope the motor is busy for only
+/// about 20 ms.
 pub fn render_pwle(
     haptic_data: &HapticData,
     render_settings: PwleRenderSettings,
@@ -162,7 +168,10 @@ pub fn render_pwle(
     for bp in amp_envelope.iter() {
         let time = bp.time;
         let freq = interpolate_frequency(freq_envelope.as_deref(), time);
-        let continuous_amplitude = (bp.amplitude * gain).clamp(0.0, 1.0);
+        let mut continuous_amplitude = (bp.amplitude * gain).clamp(0.0, 1.0);
+        if continuous_amplitude < 1.0 / 255.0 {
+            continuous_amplitude = 0.0;
+        }
 
         points.push(TimedPoint {
             time,
@@ -180,7 +189,7 @@ pub fn render_pwle(
 
     // Ensure the envelope ends at 0 amplitude as required by the PWLE spec
     if let Some(last) = points.last()
-        && last.amplitude > f32::EPSILON
+        && last.amplitude > 0.0
     {
         points.push(TimedPoint {
             time: last.time,
@@ -427,5 +436,38 @@ mod tests {
 
         let result = render_pwle(&clip.into(), PwleRenderSettings::default());
         assert!(result.is_err());
+    }
+
+    // The system turns the motor off only at exactly 0, so what is below 1/255 has to be 0
+    #[test]
+    fn amplitude_below_1_of_255_is_zero() {
+        let step = 1.0 / 255.0;
+        let clip = TestClip {
+            amplitude: &[
+                amp_bp(0.0, step * 0.99),
+                amp_bp(0.001, step),
+                amp_bp(0.002, 0.0),
+            ],
+            frequency: &[],
+        };
+
+        let output = render_pwle(&clip.into(), PwleRenderSettings::default()).unwrap();
+        let amplitudes: Vec<f32> = output.control_points.iter().map(|p| p.amplitude).collect();
+
+        assert_eq!(amplitudes, [0.0, step, 0.0]);
+    }
+
+    // The limit applies to the amplitude after gain, and no closing point follows a zero
+    #[test]
+    fn amplitude_below_1_of_255_after_gain_ends_the_envelope() {
+        let clip = TestClip {
+            amplitude: &[amp_bp(0.0, 0.5), amp_bp(1.0, 1.5 / 255.0)],
+            frequency: &[],
+        };
+
+        let output = render_pwle(&clip.into(), PwleRenderSettings { gain: 0.5 }).unwrap();
+
+        assert_eq!(output.control_points.len(), 2);
+        assert_eq!(output.control_points[1].amplitude, 0.0);
     }
 }

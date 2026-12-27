@@ -27,14 +27,23 @@ use crate::error::Error;
 ///
 /// See <https://developer.android.com/reference/android/os/VibrationEffect#createWaveform(long[],%20int[],%20int)>
 /// for more details.
+///
+/// Silence is written as 1, not 0, because 0 turns the motor off, and the motor then stays busy for
+/// a while, in which it loses the start of what comes next. A silence of 80 ms or more is written
+/// as 0, because the motor audibly hums at 1.
 pub struct Waveform {
-    /// The amplitude of each sample, in the range [0, 255]
+    /// The amplitude of each sample, in the range [0, 255]. Anything below 2/255, silence included,
+    /// is 0 where such samples follow each other for 80 ms or longer in total, and 1 otherwise. The
+    /// start and the end of the waveform are not joined: a silence that continues from the end into
+    /// the start when the waveform is repeated counts as two.
     pub amplitudes: Vec<i32>,
     /// The duration of each amplitude value, in milliseconds
     pub timings_ms: Vec<i64>,
 }
 
 /// Settings for rendering haptic data into an Android waveform
+///
+/// No setting changes how silence is written, see [Waveform].
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[typeshare]
 pub struct WaveformRenderSettings {
@@ -95,6 +104,23 @@ pub(crate) const ANDROID_ACF: Acf = Acf {
     },
 };
 
+/// The shortest silence in which the motor is turned off. At an amplitude of 1 it audibly hums, but
+/// once turned off it stays busy for about 65 ms (62 to 77 measured), in which the start of the next
+/// vibration is lost.
+const MOTOR_OFF_FROM_MS: i64 = 80;
+
+/// Sets every run of 1s that lasts [MOTOR_OFF_FROM_MS] or longer to 0
+fn switch_off_in_silence(amplitudes: &mut [i32], timings_ms: &[i64]) {
+    let mut start = 0;
+    for run in amplitudes.chunk_by_mut(|a, b| *a == 1 && *b == 1) {
+        let end = start + run.len();
+        if run[0] == 1 && timings_ms[start..end].iter().sum::<i64>() >= MOTOR_OFF_FROM_MS {
+            run.fill(0);
+        }
+        start = end;
+    }
+}
+
 /// Renders haptic data into an Android waveform
 pub fn render_waveform(
     haptic_data: &HapticData,
@@ -135,10 +161,8 @@ pub fn render_waveform(
         let remaining_time = clip_duration - current_time;
 
         let sample_f32 = renderer.process(current_time, &mut event_reader);
-        let sample_i32 = (sample_f32 * 255.0) as i32;
-        // Prevent 0 values, as they turn the motor off, which produces an audible glitch, and it
-        // might take some time to turn it on again.
-        let sample_i32 = max(sample_i32, 1);
+        // 0 is left to switch_off_in_silence, as it turns the motor off.
+        let sample_i32 = max((sample_f32 * 255.0) as i32, 1);
         // Prevent values higher than 255, which will make Android reject the waveform. This can
         // happen due to renderer bug where on a clip with an amplitude envelope at 1.0, a emphasis
         // event at the wrong place can cause the engine to produce PCM sample outside of the range [-1, 1].
@@ -152,6 +176,8 @@ pub fn render_waveform(
 
         samples_processed += 1.0;
     }
+
+    switch_off_in_silence(&mut amplitudes, &timings_ms);
 
     Ok(Waveform {
         amplitudes,
@@ -187,7 +213,7 @@ mod tests {
         .unwrap();
 
         let expected_timings = vec![1000, 1000, 1000];
-        let expected_amplitudes = vec![1, 127, 255];
+        let expected_amplitudes = vec![0, 127, 255];
         assert_eq!(expected_timings, waveform.timings_ms);
         assert_eq!(expected_amplitudes, waveform.amplitudes);
     }
@@ -211,7 +237,7 @@ mod tests {
         .unwrap();
 
         let expected_timings = vec![1000, 1000, 1000, 500];
-        let expected_amplitudes = vec![1, 101, 204, 255];
+        let expected_amplitudes = vec![0, 101, 204, 255];
         assert_eq!(expected_timings, waveform.timings_ms);
         assert_eq!(expected_amplitudes, waveform.amplitudes);
     }
@@ -267,5 +293,56 @@ mod tests {
         // We should see a maximum of 0.2 (continuous and emphasis added together)
         let max_allowed = (0.2 * 255.0) as i32;
         assert!(waveform.amplitudes.iter().all(|&amp| amp <= max_allowed));
+    }
+
+    fn switched_off(amplitudes: &[i32], timings_ms: &[i64]) -> Vec<i32> {
+        let mut amplitudes = amplitudes.to_vec();
+        switch_off_in_silence(&mut amplitudes, timings_ms);
+        amplitudes
+    }
+
+    #[test]
+    fn silence_of_80_ms_switches_the_motor_off_and_79_ms_does_not() {
+        assert_eq!(switched_off(&[9, 1, 9], &[10, 79, 10]), [9, 1, 9]);
+        assert_eq!(switched_off(&[9, 1, 9], &[10, 80, 10]), [9, 0, 9]);
+    }
+
+    // The length of a run is the sum of its samples, the last of which may be shorter
+    #[test]
+    fn silence_is_measured_over_the_whole_run() {
+        let mut timings = [10; 8];
+        assert_eq!(switched_off(&[1; 8], &timings), [0; 8]);
+        timings[7] = 9;
+        assert_eq!(switched_off(&[1; 8], &timings), [1; 8]);
+        // Two short runs don't add up across a sample that is felt
+        assert_eq!(switched_off(&[1, 2, 1], &[40, 10, 40]), [1, 2, 1]);
+    }
+
+    // The start and the end are not joined, as for a clip that repeats
+    #[test]
+    fn silence_at_start_and_end() {
+        assert_eq!(switched_off(&[1, 9, 1], &[80, 10, 80]), [0, 9, 0]);
+        assert_eq!(switched_off(&[1, 9, 1], &[40, 10, 40]), [1, 9, 1]);
+    }
+
+    // Anything below 2 of 255 counts as silence, and keeps its number of samples and their lengths
+    #[test]
+    fn rendered_silence_switches_the_motor_off() {
+        let render = |amplitude: f32| {
+            let clip = TestClip {
+                amplitude: &[amp_bp(0.0, amplitude), amp_bp(0.2, amplitude)],
+                frequency: &[],
+            };
+            render_waveform(&clip.into(), WaveformRenderSettings::default()).unwrap()
+        };
+
+        for (amplitude, expected) in [(0.0, 0), (1.5 / 255.0, 0), (2.5 / 255.0, 2)] {
+            let waveform = render(amplitude);
+            assert_eq!(
+                waveform.amplitudes,
+                vec![expected; waveform.timings_ms.len()]
+            );
+            assert!(waveform.timings_ms.iter().sum::<i64>() >= 199);
+        }
     }
 }
