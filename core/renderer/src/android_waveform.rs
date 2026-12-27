@@ -328,21 +328,24 @@ mod tests {
     // Anything below 2 of 255 counts as silence, and keeps its number of samples and their lengths
     #[test]
     fn rendered_silence_switches_the_motor_off() {
-        let render = |amplitude: f32| {
+        let render = |amplitude: f32, seconds: f32| {
             let clip = TestClip {
-                amplitude: &[amp_bp(0.0, amplitude), amp_bp(0.2, amplitude)],
+                amplitude: &[amp_bp(0.0, amplitude), amp_bp(seconds, amplitude)],
                 frequency: &[],
             };
             render_waveform(&clip.into(), WaveformRenderSettings::default()).unwrap()
         };
 
         for (amplitude, expected) in [(0.0, 0), (1.5 / 255.0, 0), (2.5 / 255.0, 2)] {
-            let waveform = render(amplitude);
+            let waveform = render(amplitude, 0.2);
             assert_eq!(
                 waveform.amplitudes,
                 vec![expected; waveform.timings_ms.len()]
             );
             assert!(waveform.timings_ms.iter().sum::<i64>() >= 199);
         }
+
+        // Too short to turn the motor off
+        assert_eq!(render(0.0, 0.07).amplitudes, [1; 7]);
     }
 }
