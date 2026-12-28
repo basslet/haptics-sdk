@@ -8,13 +8,12 @@ name = "haptics_sdk"
 crate-type = ["staticlib"]
 
 [features]
-# The renderings for Android. They need a C compiler, which an app for the iPhone can do without.
-android = ["dep:haptic_renderer"]
+# The renderings for Android and the call from Kotlin. They need a C compiler and libclang, which an
+# app for the iPhone can do without.
+android = ["dep:haptic_renderer", "dep:jni"]
 
 [dependencies]
 haptic_data = { path = "../../core/haptic_data", features = ["ahap"] }
 haptic_renderer = { path = "../../core/renderer", default-features = false, features = ["android", "cargo_bindgen"], optional = true }
+jni = { version = "0.22", optional = true }
 serde_json = { workspace = true }
-
-[target.'cfg(target_os = "android")'.dependencies]
-jni = "0.22"

@@ -6,7 +6,7 @@
 #![deny(missing_docs)]
 #![deny(warnings)]
 
-#[cfg(target_os = "android")]
+#[cfg(feature = "android")]
 mod jni;
 
 use std::ffi::CStr;
@@ -27,9 +27,6 @@ use haptic_renderer::PwleRenderSettings;
 use haptic_renderer::WaveformRenderSettings;
 #[cfg(feature = "android")]
 use serde_json::json;
-
-#[cfg(all(target_os = "android", not(feature = "android")))]
-compile_error!("an Android app needs the feature \"android\"");
 
 #[cfg(panic = "abort")]
 compile_error!("haptics_render needs panic=unwind to return null");

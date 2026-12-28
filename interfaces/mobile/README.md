@@ -52,6 +52,12 @@ It also takes `armeabi-v7a` and `x86_64`, with the Rust targets `armv7-linux-and
 
 Add the output folder to the app's `jniLibs` and `interfaces/mobile/kotlin` to its Kotlin sources. Kotlin then calls `HapticsSdk.render(haptic, "envelope")`.
 
+Unit tests of the app that run on a computer can use the real library too: build it there and name its folder in `java.library.path`.
+
+```bash
+cargo rustc --release --package haptics_sdk_mobile --features android --lib --crate-type cdylib
+```
+
 ## Test
 
 ```bash
