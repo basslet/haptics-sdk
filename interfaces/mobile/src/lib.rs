@@ -12,7 +12,6 @@ use std::ffi::c_char;
 use std::panic::UnwindSafe;
 use std::panic::catch_unwind;
 use std::ptr::null_mut;
-use std::time::Duration;
 
 use haptic_data::ahap::Ahap;
 use haptic_data::ahap::SplitAhap;
@@ -23,7 +22,7 @@ use haptic_data::v1::ValidationMode;
 compile_error!("haptics_render needs panic=unwind to return null");
 
 /// A rendering grows with the length of the clip, so a damaged time must not fill the memory.
-const LONGEST: Duration = Duration::from_secs(3600);
+const LONGEST_SECONDS: f32 = 3600.0;
 
 /// Renders a clip, the text of a `.haptic` file. Null when that is not possible.
 ///
@@ -46,7 +45,15 @@ pub unsafe extern "C" fn haptics_render(
 
 fn render(haptic: &str, target: &str) -> Option<String> {
     let data = from_json(haptic, ValidationMode::LegacyCompatibility).ok()?;
-    if data.duration() > LONGEST {
+    let envelopes = &data.signals.continuous.envelopes;
+    let amplitude_end = envelopes.amplitude.last().map(|point| point.time);
+    let frequency_end = envelopes
+        .frequency
+        .iter()
+        .flatten()
+        .last()
+        .map(|point| point.time);
+    if amplitude_end > Some(LONGEST_SECONDS) || frequency_end > Some(LONGEST_SECONDS) {
         return None;
     }
     match target {
@@ -162,6 +169,21 @@ mod tests {
         assert!(rendered(&lasting("3600"), "ahap").is_some());
         for seconds in ["3601", "1e38"] {
             assert_eq!(rendered(&lasting(seconds), "ahap"), None, "{seconds}");
+        }
+    }
+
+    // JSON has no infinity: a time too large for f32 would be written as null.
+    #[test]
+    fn a_frequency_point_is_within_the_hour_too() {
+        let ending = |seconds: &str| {
+            lasting("1").replace(
+                r#""amplitude":[{"#,
+                &format!(r#""frequency":[{{"time":{seconds},"frequency":1}}],"amplitude":[{{"#),
+            )
+        };
+        assert!(rendered(&ending("3600"), "ahap").is_some());
+        for seconds in ["3601", "1e39"] {
+            assert_eq!(rendered(&ending(seconds), "ahap"), None, "{seconds}");
         }
     }
 
