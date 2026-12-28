@@ -178,7 +178,7 @@ pub fn render_pwle(
             && freq.time < time
         {
             if let Some(previous) = previous
-                && previous.time <= freq.time
+                && points.last().is_some_and(|last| last.time <= freq.time)
             {
                 let amplitude = interpolate_breakpoints(previous, bp, freq.time).amplitude;
                 points.push(timed_point(freq.time, amplitude, freq.frequency));
@@ -414,6 +414,35 @@ mod tests {
             &[freq_bp(0.0, 0.0), freq_bp(4.0, 1.0)],
         );
         assert_eq!(control_points(&output), [(0, 0.5, 0.25), (1000, 0.0, 0.5)]);
+    }
+
+    #[test]
+    fn a_frequency_point_gets_the_gain_and_the_silence_below_1_of_255() {
+        let clip = TestClip {
+            amplitude: &[amp_bp(0.0, 1.0), amp_bp(1.0, 0.0)],
+            frequency: &[freq_bp(0.5, 0.0), freq_bp(0.995, 1.0)],
+        };
+        let output = render_pwle(&clip.into(), PwleRenderSettings { gain: 0.5 }).unwrap();
+        let amplitudes: Vec<f32> = output.control_points.iter().map(|p| p.amplitude).collect();
+        assert_eq!(amplitudes, [0.5, 0.25, 0.0, 0.0]);
+    }
+
+    // The Node binding takes a clip without validating it
+    #[test]
+    fn times_out_of_order_do_not_make_the_envelope_longer() {
+        let backwards = [
+            freq_bp(0.75, 0.0),
+            freq_bp(0.75, 1.0),
+            freq_bp(0.125, 0.0),
+            freq_bp(0.0, 1.0),
+        ];
+        let output = rendered(&[amp_bp(0.0, 1.0), amp_bp(1.0, 0.0)], &backwards);
+        assert_eq!(output.control_point_durations_ms(), [0, 750, 0, 250]);
+
+        let amplitude = [amp_bp(0.0, 1.0), amp_bp(1.0, 1.0), amp_bp(0.5, 0.0)];
+        let output = rendered(&amplitude, &[freq_bp(0.75, 0.0), freq_bp(2.0, 1.0)]);
+        assert_eq!(output.control_point_durations_ms(), [0, 750, 250, 0]);
+        assert_eq!(output.control_points[3].frequency, 0.0);
     }
 
     #[test]
