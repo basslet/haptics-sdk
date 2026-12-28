@@ -20,9 +20,9 @@ void haptics_free(char *text);
 | :--- | :--- | :--- |
 | `"ahap"` | Core Haptics on an iPhone | Two AHAP patterns, `continuous` and `transients` |
 | `"waveform"` | [`createWaveform`](https://developer.android.com/reference/android/os/VibrationEffect#createWaveform(long[],%20int[],%20int)) on Android 8 and later | `amplitudes` from 0 to 255 and `timings` in ms |
-| `"envelope"` | [`WaveformEnvelopeBuilder`](https://developer.android.com/reference/android/os/VibrationEffect.WaveformEnvelopeBuilder) on Android 16 and later | `control_points`, each with `amplitude` and `frequency` from 0 to 1 and `duration_ms` since the point before, in whole milliseconds: 0 for the first point, at least 1 for the others. Android envelopes have no emphasis, so it is written into the points as short hits |
+| `"envelope"` | [`WaveformEnvelopeBuilder`](https://developer.android.com/reference/android/os/VibrationEffect.WaveformEnvelopeBuilder) on Android 16 and later | `control_points`, each with `amplitude` and `frequency` from 0 to 1 and `duration_ms` since the point before, in whole milliseconds. The envelope starts and ends at 0. Only the first point has 0 ms, and an app can always skip it. Android envelopes have no emphasis, so it is written into the points as short hits |
 
-The two for Android are there with the feature `android`. An envelope still has to be fitted to the phone: its range of frequencies, its first point of 0 ms, and its shortest and longest point.
+The two for Android are there with the feature `android`. An envelope still has to be fitted to the phone: its range of frequencies, and its shortest and longest point.
 
 A clip that is not valid, or longer than an hour, gives `NULL`; a damaged clip does not end the app. Memory grows with the text, as measured with clips of 2 to 4 MB up to nine times its size for `ahap` and 15 times for `envelope`. For `waveform` it grows with the length of the clip instead, to 12 MB for an hour. So limit what you take from others.
 
