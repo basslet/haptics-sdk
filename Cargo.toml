@@ -3,6 +3,7 @@ members = [
   "core/dsp",
   "core/haptic_data",
   "core/renderer",
+  "interfaces/mobile",
   "interfaces/studio/audio_analysis",
   "interfaces/studio/napi",
 ]
