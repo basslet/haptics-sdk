@@ -1,0 +1,4 @@
+module HapticsSDK {
+  header "haptics_sdk.h"
+  export *
+}

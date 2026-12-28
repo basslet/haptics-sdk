@@ -17,5 +17,6 @@
 - [Parametric Haptic Data](../core/haptic_data_parametric/README.md)
 - [.haptic File Spec](../resources/haptic-file-spec.md)
 - [ACF Specification](../resources/acf/README.md)
+- [Phone Interface](../interfaces/mobile/README.md)
 - [Unity PCM Haptics](../interfaces/unity/PCMHaptics/README.md)
 - [Unreal PCM Haptics](../interfaces/unreal/PCMHaptics/README.md)

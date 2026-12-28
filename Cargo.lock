@@ -225,6 +225,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "haptics_sdk_mobile"
+version = "0.1.0"
+dependencies = [
+ "haptic_data",
+ "serde_json",
+]
+
+[[package]]
 name = "haptics_sdk_napi"
 version = "0.1.0"
 dependencies = [

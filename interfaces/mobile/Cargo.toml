@@ -1,0 +1,12 @@
+[package]
+name = "haptics_sdk_mobile"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "haptics_sdk"
+crate-type = ["staticlib"]
+
+[dependencies]
+haptic_data = { path = "../../core/haptic_data", features = ["ahap"] }
+serde_json = { workspace = true }
