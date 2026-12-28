@@ -76,8 +76,8 @@ fn duration_to_rounded_millis(duration: Duration) -> u64 {
     (duration.as_secs_f64() * 1000.0).round() as u64
 }
 
-fn duration_from_secs(seconds: f32) -> std::result::Result<Duration, Error> {
-    Duration::try_from_secs_f32(seconds)
+fn duration_from_secs(seconds: f64) -> std::result::Result<Duration, Error> {
+    Duration::try_from_secs_f64(seconds)
         .map_err(|_| Error::InvalidHapticData(format!("Invalid time in seconds: {seconds}")))
 }
 
@@ -186,7 +186,8 @@ fn one_point_per_ms(points: &[TimedPoint]) -> std::result::Result<Vec<PwleContro
         return Ok(Vec::new());
     };
     let to_ms = |point: &TimedPoint| {
-        duration_from_secs(point.time - first.time).map(duration_to_rounded_millis)
+        duration_from_secs(f64::from(point.time) - f64::from(first.time))
+            .map(duration_to_rounded_millis)
     };
     // As f32, so that a point on a whole millisecond has this time, or one f32 step beside it in a
     // clip that starts after 0, where the start is rounded too
@@ -226,14 +227,17 @@ fn one_point_per_ms(points: &[TimedPoint]) -> std::result::Result<Vec<PwleContro
 
 /// Amplitude and frequency at a time from the first to the last point; at a jump, those before it
 ///
-/// A point one f32 step before the time counts as being at it.
+/// Where no point is at the time, one that is an f32 step before it counts as being at it.
 fn values_at(points: &[TimedPoint], time: f32) -> (f32, f32) {
-    let next = points.partition_point(|point| point.time < time.next_down());
-    let b = &points[next];
-    if next == 0 || b.time <= time {
-        return (b.amplitude, b.frequency);
+    let next_at = |time: f32| points.partition_point(|point| point.time < time);
+    for at in [time, time.next_down()] {
+        let point = &points[next_at(at)];
+        if point.time == at {
+            return (point.amplitude, point.frequency);
+        }
     }
-    let a = &points[next - 1];
+    let next = next_at(time);
+    let (a, b) = (&points[next - 1], &points[next]);
     let part = (time - a.time) / (b.time - a.time);
     (
         zero_if_silent(lerp(a.amplitude, b.amplitude, part)),
@@ -276,7 +280,7 @@ pub fn render_pwle(
         if let Some(emphasis) = &bp.emphasis {
             transients.push(PwleTransient {
                 amplitude: (emphasis.amplitude * gain).clamp(0.0, 1.0),
-                time: duration_from_secs(bp.time)?,
+                time: duration_from_secs(bp.time.into())?,
             });
         }
     }
@@ -589,6 +593,26 @@ mod tests {
             ]),
             [(0, 0.0), (255, 0.0), (256, 0.0), (257, 0.998), (756, 0.0)]
         );
+    }
+
+    #[test]
+    fn a_point_on_a_millisecond_counts_before_one_an_f32_step_earlier() {
+        assert_eq!(
+            amplitudes(&[
+                amp_bp(0.0, 0.0),
+                amp_bp(100.5_f32.next_down(), 0.0),
+                amp_bp(100.5, 1.0),
+                amp_bp(101.0, 0.0),
+            ])[2],
+            (100_500, 1.0)
+        );
+    }
+
+    // 10014.50014 ms long, which a subtraction as f32 makes 10014.4997
+    #[test]
+    fn the_length_of_a_clip_that_starts_later_is_rounded_once() {
+        let points = amplitudes(&[amp_bp(0.829, 0.0), amp_bp(10.8435, 1.0)]);
+        assert_eq!(points.last(), Some(&(10_015, 0.0)));
     }
 
     #[test]
