@@ -25,8 +25,6 @@ use haptic_data::v1::ValidationMode;
 use haptic_renderer::PwleRenderSettings;
 #[cfg(feature = "android")]
 use haptic_renderer::WaveformRenderSettings;
-#[cfg(feature = "android")]
-use serde_json::json;
 
 #[cfg(panic = "abort")]
 compile_error!("haptics_render needs panic=unwind to return null");
@@ -71,10 +69,11 @@ fn render(haptic: &str, target: &str) -> Option<String> {
         "waveform" => {
             let waveform =
                 haptic_renderer::render_waveform(&data, WaveformRenderSettings::default()).ok()?;
-            Some(
-                json!({"amplitudes": waveform.amplitudes, "timings": waveform.timings_ms})
-                    .to_string(),
-            )
+            let amplitudes = serde_json::to_string(&waveform.amplitudes).ok()?;
+            let timings = serde_json::to_string(&waveform.timings_ms).ok()?;
+            Some(format!(
+                r#"{{"amplitudes":{amplitudes},"timings":{timings}}}"#
+            ))
         }
         #[cfg(feature = "android")]
         "envelope" => {

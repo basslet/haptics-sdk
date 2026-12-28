@@ -24,7 +24,7 @@ void haptics_free(char *text);
 
 The two for Android are there with the feature `android`. An envelope still has to be fitted to the phone: its range of frequencies, and its shortest and longest point.
 
-A clip that is not valid, or longer than an hour, gives `NULL`; a damaged clip does not end the app. Memory grows with the text, as measured with clips of 2 to 4 MB up to nine times its size for `ahap` and 15 times for `envelope`. For `waveform` it also grows with the length of the clip, to 16 MB for an hour. So limit what you take from others.
+A clip that is not valid, or longer than an hour, gives `NULL`; a damaged clip does not end the app. Memory grows with the text, as measured with clips of 2 to 4 MB up to nine times its size for `ahap` and 15 times for `envelope`. For `waveform` it grows with the length of the clip instead, to 12 MB for an hour. So limit what you take from others.
 
 It renders and does not play: engines, loops and sound are the app's.
 

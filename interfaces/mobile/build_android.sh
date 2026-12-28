@@ -35,10 +35,11 @@ for abi in "$@"; do
   name=$(echo $target | tr - _)
   linker=CARGO_TARGET_$(echo "$name" | tr '[:lower:]' '[:upper:]')_LINKER
   # Rust writes the paths of its sources into the library, and they begin with the builder's name.
+  # Android 15 can have memory pages of 16 KB, for which older NDKs do not link by themselves.
   env "CC_$name=$tools/bin/$clang$api-clang" "AR_$name=$tools/bin/llvm-ar" \
     "$linker=$tools/bin/$clang$api-clang" \
     "BINDGEN_EXTRA_CLANG_ARGS_$name=--sysroot=$tools/sysroot" \
-    "CARGO_ENCODED_RUSTFLAGS=--remap-path-prefix=$HOME=/home" \
+    "CARGO_ENCODED_RUSTFLAGS=--remap-path-prefix=$HOME=/home"$'\x1f-Clink-arg=-Wl,-z,max-page-size=16384' \
     cargo rustc --release --locked --package haptics_sdk_mobile --features android --lib \
     --crate-type cdylib --target "$target" --manifest-path "$sdk/Cargo.toml" --target-dir "$built"
   mkdir -p "$out/$abi"
