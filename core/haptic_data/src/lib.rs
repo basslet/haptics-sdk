@@ -9,6 +9,7 @@
 #![deny(warnings)]
 
 mod breakpoint;
+mod emphasis;
 mod json;
 mod parametric;
 pub mod test_utils;
@@ -22,6 +23,7 @@ pub mod ahap;
 pub use breakpoint::BasicBreakpoint;
 pub use breakpoint::Breakpoint;
 pub use breakpoint::interpolate_breakpoints;
+pub use emphasis::write_emphasis_into_envelopes;
 pub use json::FromJsonError;
 pub use json::from_json;
 pub use parametric::Clip;
