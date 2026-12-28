@@ -26,6 +26,9 @@ const SWEEP_FROM: f32 = 0.99;
 const SWEEP_TO: f32 = 0.5;
 
 struct Hit {
+    /// Where the clip has it
+    time: i64,
+    /// Where it plays, which is earlier close to the end
     start: i64,
     length: i64,
     strength: f32,
@@ -47,7 +50,7 @@ struct Point {
 ///
 /// An emphasis of strength above 0 becomes a short hit after a short silence, with a frequency
 /// sweep. The clip keeps its first and last time, so a hit close to the end starts earlier. Hits
-/// close to each other are shortened, and those that fall on the same time become the stronger one.
+/// close to each other are shortened, and those within 1 ms become the stronger one.
 /// Outside the hits both curves stay as they are; where the clip has no frequency curve, the one
 /// that is added has the frequency 0. A clip without emphasis above 0 only loses its emphasis
 /// marks, so a second call changes nothing.
@@ -67,17 +70,17 @@ pub fn write_emphasis_into_envelopes(mut clip: HapticData) -> HapticData {
     );
     shorten(&mut hits, end);
     let stretches = stretches(&hits, first, end);
-    let time = |at: i64| match at {
+    let seconds = |at: i64| match at {
         _ if at == first => ends[0],
         _ if at == end => ends[1],
         _ => (at as f64 / 1e6) as f32,
     };
 
-    *amplitude = rewrite(amplitude, &stretches, 0, time);
+    *amplitude = rewrite(amplitude, &stretches, 0, seconds);
     amplitude.iter_mut().for_each(|p| p.emphasis = None);
     if !hits.is_empty() {
         let frequency = envelopes.frequency.as_deref().unwrap_or_default();
-        envelopes.frequency = Some(rewrite(frequency, &stretches, 1, time));
+        envelopes.frequency = Some(rewrite(frequency, &stretches, 1, seconds));
     }
     clip
 }
@@ -98,26 +101,34 @@ fn length(frequency: f32) -> i64 {
 
 /// The hits in the order of their starts, each early enough to fit before the end
 ///
-/// Those that start within an edge of each other are one, with the stronger strength and its length.
+/// One that follows another goes back no further than half of the time from that one to the end, so
+/// that both are played. Those within an edge of each other are one, with the stronger strength and
+/// its length.
 fn hits(emphases: impl Iterator<Item = (f32, Emphasis)>, first: i64, end: i64) -> Vec<Hit> {
     let mut hits: Vec<Hit> = Vec::new();
     for (time, emphasis) in emphases.filter(|(_, e)| e.amplitude > 0.0) {
-        let mut hit = Hit {
-            start: microseconds(time),
-            length: length(emphasis.frequency),
-            strength: WEAKEST + (1.0 - WEAKEST) * emphasis.amplitude.min(1.0),
-        };
+        let mut time = microseconds(time);
+        let mut length = length(emphasis.frequency);
+        let mut strength = WEAKEST + (1.0 - WEAKEST) * emphasis.amplitude.min(1.0);
         loop {
-            hit.start = hit.start.min(end - hit.length - EDGE_US).max(first);
-            let Some(last) = hits.pop_if(|last| hit.start - last.start <= EDGE_US) else {
+            let half = hits.last().map_or(first, |last| (last.start + end) / 2);
+            let start = time.min((end - length - EDGE_US).max(half)).max(first);
+            let Some(last) =
+                hits.pop_if(|last| time - last.time <= EDGE_US || start - last.start <= EDGE_US)
+            else {
+                hits.push(Hit {
+                    time,
+                    start,
+                    length,
+                    strength,
+                });
                 break;
             };
-            hit.start = hit.start.min(last.start);
-            if last.strength > hit.strength {
-                (hit.strength, hit.length) = (last.strength, last.length);
+            time = time.min(last.time);
+            if last.strength > strength {
+                (strength, length) = (last.strength, last.length);
             }
         }
-        hits.push(hit);
     }
     hits
 }
@@ -183,13 +194,17 @@ fn stretches(hits: &[Hit], first: i64, end: i64) -> Vec<Vec<Point>> {
     stretches
 }
 
-fn replaces(stretch: &[Point], at: i64) -> bool {
+/// Whether a stretch replaces what the clip has at a time
+///
+/// In seconds, as the written points: from 16 s on, times of different microseconds can be one.
+fn replaces(stretch: &[Point], at: f32, seconds: impl Fn(i64) -> f32) -> bool {
     let (Some(from), Some(to)) = (stretch.first(), stretch.last()) else {
         return false;
     };
-    (from.at < at && at < to.at)
-        || (at == from.at && from.value.is_some())
-        || (at == to.at && to.value.is_some())
+    let ends = [seconds(from.at), seconds(to.at)];
+    (ends[0] < at && at < ends[1])
+        || (at == ends[0] && from.value.is_some())
+        || (at == ends[1] && to.value.is_some())
 }
 
 /// The value of a curve at a time, held before its first and after its last point
@@ -210,26 +225,26 @@ fn rewrite<B: Breakpoint>(
     curve: &[B],
     stretches: &[Vec<Point>],
     axis: usize,
-    time: impl Fn(i64) -> f32,
+    seconds: impl Fn(i64) -> f32,
 ) -> Vec<B> {
     let is_kept = |p: &&B| {
-        let at = microseconds(p.time());
-        let next = stretches.partition_point(|s| s.last().is_some_and(|to| to.at < at));
+        let at = p.time();
+        let next = stretches.partition_point(|s| s.last().is_some_and(|to| seconds(to.at) < at));
         // Two stretches can meet at one time
         let mut near = stretches[next..].iter().take(2);
-        !near.any(|stretch| replaces(stretch, at))
+        !near.any(|stretch| replaces(stretch, at, &seconds))
     };
     let mut written: Vec<B> = curve.iter().filter(is_kept).cloned().collect();
     let kept = written.len();
     for point in stretches.iter().flatten() {
-        let time = time(point.at);
-        let is_there = |p: &B| microseconds(p.time()) == point.at;
+        let time = seconds(point.at);
+        let is_there = |p: &B| p.time() == time;
         let value = match point.value {
             Some(value) => value[axis],
             // The clip already has its own point there, or two of them for a jump
             None if written.last().is_some_and(is_there) => continue,
             None => {
-                let next = written[..kept].partition_point(|p| microseconds(p.time()) < point.at);
+                let next = written[..kept].partition_point(|p| p.time() < time);
                 if written[..kept].get(next).is_some_and(is_there) {
                     continue;
                 }
@@ -491,11 +506,39 @@ mod tests {
             let found = peaks(&two_hits(first, second));
             assert_eq!(found, [(500.0, 1.0), (520.0, 1.0)]);
         }
-        // Both moved away from the end to the same time
+    }
+
+    #[test]
+    fn two_hits_at_the_end_are_both_kept() {
+        // The second goes no further back than half of the time from the first to the end
+        assert_eq!(
+            peaks(&two_hits((0.976, 0.2), (1.0, 1.0))),
+            [(976.0, 0.8), (982.0, 0.8), (988.0, 1.0), (999.0, 1.0)]
+        );
+        // The first had to move itself
         assert_eq!(
             peaks(&two_hits((0.99, 0.2), (1.0, 1.0))),
-            [(979.0, 1.0), (999.0, 1.0)]
+            [(979.0, 0.8), (984.25, 0.8), (989.5, 1.0), (999.0, 1.0)]
         );
+    }
+
+    // From 16 s on, two times can be the same in seconds and differ in microseconds
+    #[test]
+    fn the_ramp_before_a_jump_at_the_edge_of_a_silence_stays_late_in_a_long_clip() {
+        for ms in (17_000..60_000).step_by(37) {
+            let jump = ms as f32 / 1000.0;
+            let amplitude = [
+                amp_bp(0.0, 0.0),
+                amp_bp(jump, 1.0),
+                amp_bp(jump, 0.0),
+                emphasis_bp((ms + 11) as f32 / 1000.0, 0.0, 1.0, 0.5),
+                amp_bp(70.0, 0.0),
+            ];
+            let out = written(&amplitude, &[]);
+            let points = &out.signals.continuous.envelopes.amplitude;
+            assert!((points[1].time - jump).abs() < 1e-5, "{jump}");
+            assert!((points[1].amplitude - 1.0).abs() < 1e-5, "{jump}");
+        }
     }
 
     #[test]

@@ -139,20 +139,30 @@ fn acf_for(render_settings: &WaveformRenderSettings) -> Acf {
 }
 
 /// The last emphasis, if no sample comes after it, as an event that starts its length earlier
+///
+/// But a sample after the emphasis before it, because the renderer plays one at a time. If no
+/// sample is left for it then, there is none.
 fn late_emphasis(
     amp_envelope: &[AmplitudeBreakpoint],
     settings: &EmphasisOscillatorSettings,
-    last_sample_time: f32,
+    sample_duration: f32,
+    sample_count: f32,
 ) -> Option<StreamingEvent> {
-    let (time, emphasis) = amp_envelope.iter().rev().find_map(|point| {
+    let last_sample_time = sample_duration * (sample_count - 1.0);
+    let mut emphases = amp_envelope.iter().rev().filter_map(|point| {
         let emphasis = point.emphasis.filter(|emphasis| emphasis.amplitude > 0.0)?;
         Some((point.time, emphasis))
-    })?;
+    });
+    let (time, emphasis) = emphases.next().filter(|last| last.0 > last_sample_time)?;
+    let earliest = emphases
+        .find(|before| before.0 <= last_sample_time)
+        .map_or(0.0, |before| before.0 + sample_duration);
     let shortest = settings.frequency_min.duration_ms;
     let longest = settings.frequency_max.duration_ms;
     let length_ms = shortest + emphasis.frequency * (longest - shortest);
-    (time > last_sample_time).then_some(StreamingEvent {
-        time: time - length_ms / 1000.0,
+    let start = (time - length_ms / 1000.0).max(earliest);
+    (start <= last_sample_time).then_some(StreamingEvent {
+        time: start,
         event: StreamingEventType::Emphasis {
             amplitude: emphasis.amplitude,
             frequency: emphasis.frequency,
@@ -184,8 +194,7 @@ pub fn render_waveform(
 
     let mut amplitudes: Vec<i32> = Vec::with_capacity(sample_count as usize);
     let mut timings_ms: Vec<i64> = Vec::with_capacity(sample_count as usize);
-    let last_sample_time = sample_duration * (sample_count - 1.0);
-    let late = late_emphasis(amp_envelope, &acf.emphasis, last_sample_time);
+    let late = late_emphasis(amp_envelope, &acf.emphasis, sample_duration, sample_count);
     let mut events = StreamingEventReader::new(haptic_data)
         .merge_by(late, |a, b| a.time <= b.time)
         .peekable();
@@ -345,6 +354,39 @@ mod tests {
             assert_eq!(waveform.amplitudes[..17], [51; 17], "{time}");
             assert_eq!(waveform.amplitudes[17..], [255; 3], "{time}");
         }
+    }
+
+    #[test]
+    fn an_emphasis_on_the_last_instant_leaves_the_one_before() {
+        let last_samples = |first, second| {
+            let clip = TestClip {
+                amplitude: &[amp_bp(0.0, 0.0), first, second],
+                frequency: &[],
+            };
+            let waveform =
+                render_waveform(&clip.into(), WaveformRenderSettings::default()).unwrap();
+            waveform.amplitudes[17..].to_vec()
+        };
+        // The stronger one before it would be cut off at once
+        let loud = last_samples(
+            emphasis_bp(0.161, 0.0, 1.0, 0.0),
+            emphasis_bp(0.2, 0.0, 0.3, 0.0),
+        );
+        assert_eq!(loud[0], 255);
+        assert!(loud[2] < 100, "{loud:?}");
+        // They would play in the wrong order
+        let rising = last_samples(
+            emphasis_bp(0.175, 0.0, 0.6, 0.0),
+            emphasis_bp(0.2, 0.0, 1.0, 0.0),
+        );
+        assert!(rising[1] > 100 && rising[1] < 200, "{rising:?}");
+        assert_eq!(rising[2], 255);
+        // No sample is left for it
+        let full = last_samples(
+            emphasis_bp(0.185, 0.0, 0.6, 0.0),
+            emphasis_bp(0.2, 0.0, 1.0, 0.0),
+        );
+        assert!(full[2] > 100 && full[2] < 200, "{full:?}");
     }
 
     fn switched_off(amplitudes: &[i32], timings_ms: &[i64]) -> Vec<i32> {
