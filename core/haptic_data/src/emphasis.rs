@@ -194,8 +194,7 @@ fn replaces(stretch: &[Point], at: i64) -> bool {
 
 /// The value of a curve at a time, held before its first and after its last point
 fn value_at<B: Breakpoint>(curve: &[B], time: f32) -> f32 {
-    let next = curve.iter().position(|p| p.time() > time);
-    let next = next.unwrap_or(curve.len());
+    let next = curve.partition_point(|p| p.time() <= time);
     let previous = next.checked_sub(1).map(|index| &curve[index]);
     match (previous, curve.get(next)) {
         (Some(a), Some(b)) if a.time() <= time && time <= b.time() => {
@@ -213,18 +212,29 @@ fn rewrite<B: Breakpoint>(
     axis: usize,
     time: impl Fn(i64) -> f32,
 ) -> Vec<B> {
-    let kept = |p: &&B| {
+    let is_kept = |p: &&B| {
         let at = microseconds(p.time());
-        !stretches.iter().any(|stretch| replaces(stretch, at))
+        let next = stretches.partition_point(|s| s.last().is_some_and(|to| to.at < at));
+        // Two stretches can meet at one time
+        let mut near = stretches[next..].iter().take(2);
+        !near.any(|stretch| replaces(stretch, at))
     };
-    let mut written: Vec<B> = curve.iter().filter(kept).cloned().collect();
+    let mut written: Vec<B> = curve.iter().filter(is_kept).cloned().collect();
+    let kept = written.len();
     for point in stretches.iter().flatten() {
         let time = time(point.at);
+        let is_there = |p: &B| microseconds(p.time()) == point.at;
         let value = match point.value {
             Some(value) => value[axis],
             // The clip already has its own point there, or two of them for a jump
-            None if written.iter().any(|p| microseconds(p.time()) == point.at) => continue,
-            None => value_at(curve, time),
+            None if written.last().is_some_and(is_there) => continue,
+            None => {
+                let next = written[..kept].partition_point(|p| microseconds(p.time()) < point.at);
+                if written[..kept].get(next).is_some_and(is_there) {
+                    continue;
+                }
+                value_at(curve, time)
+            }
         };
         written.push(B::from_time_value(time, value));
     }
@@ -524,6 +534,25 @@ mod tests {
     fn a_clip_shorter_than_a_hit_keeps_its_length() {
         let out = written(&[emphasis_bp(0.0, 0.5, 1.0, 0.0), amp_bp(0.01, 0.5)], &[]);
         assert_eq!(amplitudes(&out), [(0.0, 1.0), (9.0, 1.0), (10.0, 0.5)]);
+    }
+
+    // An app takes clips from others, and one that takes minutes would freeze it
+    #[test]
+    fn the_work_does_not_grow_with_the_square_of_the_hits() {
+        let count = 20_000;
+        let amplitude: Vec<_> = (0..count)
+            .map(|i| emphasis_bp(i as f32 * 0.05, 0.2, 0.9, 0.5))
+            .collect();
+        let frequency: Vec<_> = (0..count).map(|i| freq_bp(i as f32 * 0.05, 0.5)).collect();
+        let clip = TestClip {
+            amplitude: &amplitude,
+            frequency: &frequency,
+        };
+        let started = std::time::Instant::now();
+        let out = write_emphasis_into_envelopes(clip.into());
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+        let points = &out.signals.continuous.envelopes.amplitude;
+        assert!(points.iter().filter(|p| p.amplitude > 0.9).count() >= 2 * count);
     }
 
     #[test]
