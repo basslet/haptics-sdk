@@ -8,6 +8,8 @@ use std::cmp::min;
 use std::time::Duration;
 
 use haptic_data::HapticData;
+use haptic_data::v1::AmplitudeBreakpoint;
+use itertools::Itertools;
 use serde::Deserialize;
 use serde::Serialize;
 use typeshare::typeshare;
@@ -18,7 +20,9 @@ use crate::EmphasisFrequencySettings;
 use crate::EmphasisOscillatorSettings;
 use crate::EmphasisShape;
 use crate::RenderMode;
+use crate::StreamingEvent;
 use crate::StreamingEventReader;
+use crate::StreamingEventType;
 use crate::StreamingRenderer;
 use crate::error::Error;
 
@@ -121,14 +125,8 @@ fn switch_off_in_silence(amplitudes: &mut [i32], timings_ms: &[i64]) {
     }
 }
 
-/// Renders haptic data into an Android waveform
-pub fn render_waveform(
-    haptic_data: &HapticData,
-    render_settings: WaveformRenderSettings,
-) -> std::result::Result<Waveform, Error> {
-    let sample_duration = render_settings.sample_duration.as_secs_f32();
-    let sample_rate = 1.0 / sample_duration;
-
+/// [ANDROID_ACF] with the render settings applied
+fn acf_for(render_settings: &WaveformRenderSettings) -> Acf {
     let mut acf = ANDROID_ACF.clone();
     acf.continuous.gain = render_settings.gain;
     acf.emphasis.gain = render_settings.gain;
@@ -137,6 +135,40 @@ pub fn render_waveform(
     acf.emphasis.frequency_max.duration_ms =
         render_settings.max_emphasis_duration.as_secs_f32() * 1000.0;
     acf.continuous.emphasis_ducking = render_settings.emphasis_ducking;
+    acf
+}
+
+/// The last emphasis, if no sample comes after it, as an event that starts its length earlier
+fn late_emphasis(
+    amp_envelope: &[AmplitudeBreakpoint],
+    settings: &EmphasisOscillatorSettings,
+    last_sample_time: f32,
+) -> Option<StreamingEvent> {
+    let (time, emphasis) = amp_envelope.iter().rev().find_map(|point| {
+        let emphasis = point.emphasis.filter(|emphasis| emphasis.amplitude > 0.0)?;
+        Some((point.time, emphasis))
+    })?;
+    let shortest = settings.frequency_min.duration_ms;
+    let longest = settings.frequency_max.duration_ms;
+    let length_ms = shortest + emphasis.frequency * (longest - shortest);
+    (time > last_sample_time).then_some(StreamingEvent {
+        time: time - length_ms / 1000.0,
+        event: StreamingEventType::Emphasis {
+            amplitude: emphasis.amplitude,
+            frequency: emphasis.frequency,
+        },
+    })
+}
+
+/// Renders haptic data into an Android waveform
+pub fn render_waveform(
+    haptic_data: &HapticData,
+    render_settings: WaveformRenderSettings,
+) -> std::result::Result<Waveform, Error> {
+    let sample_duration = render_settings.sample_duration.as_secs_f32();
+    let sample_rate = 1.0 / sample_duration;
+
+    let acf = acf_for(&render_settings);
 
     let amp_envelope = &haptic_data.signals.continuous.envelopes.amplitude;
     let clip_duration = match (amp_envelope.first(), amp_envelope.last()) {
@@ -152,7 +184,11 @@ pub fn render_waveform(
 
     let mut amplitudes: Vec<i32> = Vec::with_capacity(sample_count as usize);
     let mut timings_ms: Vec<i64> = Vec::with_capacity(sample_count as usize);
-    let mut event_reader = StreamingEventReader::new(haptic_data);
+    let last_sample_time = sample_duration * (sample_count - 1.0);
+    let late = late_emphasis(amp_envelope, &acf.emphasis, last_sample_time);
+    let mut events = StreamingEventReader::new(haptic_data)
+        .merge_by(late, |a, b| a.time <= b.time)
+        .peekable();
     let mut renderer = StreamingRenderer::new(acf, sample_rate, RenderMode::AmpCurve);
 
     let mut samples_processed = 0.0;
@@ -160,7 +196,7 @@ pub fn render_waveform(
         let current_time = sample_duration * samples_processed;
         let remaining_time = clip_duration - current_time;
 
-        let sample_f32 = renderer.process(current_time, &mut event_reader);
+        let sample_f32 = renderer.process(current_time, &mut events);
         // 0 is left to switch_off_in_silence, as it turns the motor off.
         let sample_i32 = max((sample_f32 * 255.0) as i32, 1);
         // Prevent values higher than 255, which will make Android reject the waveform. This can
@@ -293,6 +329,22 @@ mod tests {
         // We should see a maximum of 0.2 (continuous and emphasis added together)
         let max_allowed = (0.2 * 255.0) as i32;
         assert!(waveform.amplitudes.iter().all(|&amp| amp <= max_allowed));
+    }
+
+    // Also an emphasis that no sample comes after, though it is not quite on the last instant
+    #[test]
+    fn an_emphasis_on_the_last_instant_is_played() {
+        for time in [0.2, 0.19999] {
+            let clip = TestClip {
+                amplitude: &[amp_bp(0.0, 0.2), emphasis_bp(time, 0.2, 1.0, 0.0)],
+                frequency: &[],
+            };
+            let waveform =
+                render_waveform(&clip.into(), WaveformRenderSettings::default()).unwrap();
+            // 36 ms long, so it takes the last 3 samples of 10 ms
+            assert_eq!(waveform.amplitudes[..17], [51; 17], "{time}");
+            assert_eq!(waveform.amplitudes[17..], [255; 3], "{time}");
+        }
     }
 
     fn switched_off(amplitudes: &[i32], timings_ms: &[i64]) -> Vec<i32> {
