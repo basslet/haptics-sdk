@@ -154,9 +154,14 @@ fn late_emphasis(
         Some((point.time, emphasis))
     });
     let (time, emphasis) = emphases.next().filter(|last| last.0 > last_sample_time)?;
-    let earliest = emphases
-        .find(|before| before.0 <= last_sample_time)
-        .map_or(0.0, |before| before.0 + sample_duration);
+    let earliest = match emphases.find(|before| before.0 <= last_sample_time) {
+        // The sample after the one it starts on, compared as the renderer does
+        Some(before) => (0..sample_count as u32)
+            .map(|sample| sample_duration * sample as f32)
+            .filter(|sample_time| *sample_time >= before.0)
+            .nth(1)?,
+        None => 0.0,
+    };
     let shortest = settings.frequency_min.duration_ms;
     let longest = settings.frequency_max.duration_ms;
     let length_ms = shortest + emphasis.frequency * (longest - shortest);
@@ -387,6 +392,29 @@ mod tests {
             emphasis_bp(0.2, 0.0, 1.0, 0.0),
         );
         assert!(full[2] > 100 && full[2] < 200, "{full:?}");
+    }
+
+    // In f32, a time plus the length of a sample can lie just before or after the next sample
+    #[test]
+    fn rounding_loses_neither_the_last_emphasis_nor_the_one_before() {
+        for (first, second) in [(0.19, 0.21), (0.3, 0.33)] {
+            let clip = TestClip {
+                amplitude: &[
+                    amp_bp(0.0, 0.0),
+                    emphasis_bp(first, 0.0, 0.5, 0.0),
+                    emphasis_bp(second, 0.0, 1.0, 0.0),
+                ],
+                frequency: &[],
+            };
+            let waveform =
+                render_waveform(&clip.into(), WaveformRenderSettings::default()).unwrap();
+            for strength in [127, 255] {
+                assert!(
+                    waveform.amplitudes.contains(&strength),
+                    "{first} {strength}"
+                );
+            }
+        }
     }
 
     fn switched_off(amplitudes: &[i32], timings_ms: &[i64]) -> Vec<i32> {
