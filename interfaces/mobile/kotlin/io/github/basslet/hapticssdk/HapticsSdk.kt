@@ -13,7 +13,8 @@ object HapticsSdk {
    * - `waveform`: `amplitudes` from 0 to 255 and `timings` in ms, for
    *   `VibrationEffect.createWaveform`
    * - `envelope`: `control_points`, each with `amplitude` and `frequency` from 0 to 1 and
-   *   `duration_ms` since the point before. Emphasis is written into it as short hits.
+   *   `duration_ms` since the point before, at least 1. Only the first point has 0; it is silent,
+   *   and an app can always skip it. Emphasis is written into the points as short hits.
    *
    * `null` for a clip that is not valid or longer than an hour. Not for the main thread: a long clip
    * takes a while.

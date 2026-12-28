@@ -210,7 +210,9 @@ mod tests {
         assert_eq!(
             points.collect::<Vec<_>>(),
             [
-                (0, 40, 20),
+                // The renderer starts and ends an envelope at 0
+                (0, 0, 20),
+                (1, 40, 20),
                 (489, 40, 20),
                 (490, 0, 99),
                 (499, 0, 99),
@@ -218,7 +220,6 @@ mod tests {
                 (520, 100, 50),
                 (521, 40, 20),
                 (999, 40, 20),
-                // The renderer ends an envelope at 0
                 (1000, 0, 20)
             ]
         );

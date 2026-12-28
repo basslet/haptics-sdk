@@ -188,7 +188,8 @@ fn one_point_per_ms(points: &[TimedPoint]) -> std::result::Result<Vec<PwleContro
     let to_ms = |point: &TimedPoint| {
         duration_from_secs(point.time - first.time).map(duration_to_rounded_millis)
     };
-    // As f32, so that a point on a whole millisecond has exactly this time
+    // As f32, so that a point on a whole millisecond has this time, or one f32 step beside it in a
+    // clip that starts after 0, where the start is rounded too
     let to_time = |ms: u64| ((f64::from(first.time) + ms as f64 / 1000.0) as f32).min(last.time);
     let last_ms = to_ms(last)?;
 
@@ -224,10 +225,12 @@ fn one_point_per_ms(points: &[TimedPoint]) -> std::result::Result<Vec<PwleContro
 }
 
 /// Amplitude and frequency at a time from the first to the last point; at a jump, those before it
+///
+/// A point one f32 step before the time counts as being at it.
 fn values_at(points: &[TimedPoint], time: f32) -> (f32, f32) {
-    let next = points.partition_point(|point| point.time < time);
+    let next = points.partition_point(|point| point.time < time.next_down());
     let b = &points[next];
-    if next == 0 || b.time == time {
+    if next == 0 || b.time <= time {
         return (b.amplitude, b.frequency);
     }
     let a = &points[next - 1];
@@ -243,9 +246,10 @@ fn values_at(points: &[TimedPoint], time: f32) -> (f32, f32) {
 /// Outputs a PWLE control point at the time of each amplitude breakpoint, and of each frequency
 /// breakpoint within the amplitude envelope, with the other value interpolated. The times are whole
 /// milliseconds after the first breakpoint, with one point in each at most, so breakpoints closer
-/// than that are combined and a peak shorter than 1 ms can disappear. The last point is always 0.0:
-/// a clip that ends above it falls to it within its last millisecond. Transient (emphasis) events
-/// are collected separately rather than being emulated as amplitude curve spikes.
+/// than that are combined and a peak shorter than 1 ms can disappear. The first and the last point
+/// are always 0.0: a clip that starts or ends above it rises from it within its first millisecond and
+/// falls to it within its last one. Transient (emphasis) events are collected separately rather than
+/// being emulated as amplitude curve spikes.
 ///
 /// A control point amplitude below 1/255 becomes exactly 0.0, however short the silence, because the
 /// system turns the motor off only at exactly 0, and after an envelope the motor is busy for only
@@ -277,15 +281,17 @@ pub fn render_pwle(
         }
     }
 
-    // Ensure the envelope ends at 0 amplitude as required by the PWLE spec
-    if let Some(last) = points.last()
-        && last.amplitude > 0.0
-    {
-        points.push(TimedPoint {
-            time: last.time,
-            amplitude: 0.0,
-            frequency: last.frequency,
-        });
+    // Ensure the envelope ends at 0 amplitude as required by the PWLE spec. It starts at 0 too, as
+    // Android does by itself, so that an app can always skip the first point.
+    let zero_at = |point: &TimedPoint| TimedPoint {
+        amplitude: 0.0,
+        ..*point
+    };
+    if let Some(start) = points.first().filter(|first| first.amplitude > 0.0) {
+        points.insert(0, zero_at(start));
+    }
+    if let Some(end) = points.last().filter(|last| last.amplitude > 0.0) {
+        points.push(zero_at(end));
     }
 
     let mut control_points = one_point_per_ms(&points)?;
@@ -366,16 +372,6 @@ mod tests {
         render_pwle(&clip.into(), PwleRenderSettings::default()).unwrap()
     }
 
-    /// Duration in ms, amplitude and frequency of each control point
-    fn control_points(output: &PwleOutput) -> Vec<(u64, f32, f32)> {
-        let durations = output.control_point_durations_ms();
-        let points = output.control_points.iter();
-        points
-            .zip(durations)
-            .map(|(point, ms)| (ms, point.amplitude, point.frequency))
-            .collect()
-    }
-
     /// Time in ms, amplitude and frequency of each control point, both to a thousandth
     fn envelope(control_points: &[PwleControlPoint]) -> Vec<(u64, f32, f32)> {
         let thousandths = |value: f32| (value * 1000.0).round() / 1000.0;
@@ -453,7 +449,8 @@ mod tests {
                     amp_bp(at + 2.0, 0.0),
                 ]),
                 [
-                    (0, 0.25),
+                    (0, 0.0),
+                    (1, 0.25),
                     (ms - 1, 0.25),
                     (ms, 0.25),
                     (ms + 1, 1.0),
@@ -495,14 +492,51 @@ mod tests {
                 amp_bp(0.0096, 0.5),
                 amp_bp(0.0103, 0.0),
             ]),
-            [(0, 1.0), (1, 0.5), (9, 0.5), (10, 0.0)]
+            [(0, 0.0), (1, 0.5), (9, 0.5), (10, 0.0)]
+        );
+    }
+
+    #[test]
+    fn every_envelope_starts_and_ends_at_zero() {
+        let clips: [&[AmplitudeBreakpoint]; 7] = [
+            &[amp_bp(0.0, 0.0), amp_bp(0.01, 0.0)],
+            &[amp_bp(0.0, 0.5), amp_bp(0.01, 0.8)],
+            // A jump at the start, and two points in the first and in the last millisecond
+            &[amp_bp(0.0, 0.5), amp_bp(0.0, 1.0), amp_bp(0.01, 1.0)],
+            &[
+                amp_bp(0.0, 0.5),
+                amp_bp(0.0003, 1.0),
+                amp_bp(0.0098, 1.0),
+                amp_bp(0.01, 0.5),
+            ],
+            // Later than 0, 1 ms long, and shorter than that
+            &[amp_bp(0.1, 0.5), amp_bp(0.11, 0.8)],
+            &[amp_bp(0.0, 0.5), amp_bp(0.001, 0.8)],
+            &[amp_bp(0.0, 0.5), amp_bp(0.0004, 0.8)],
+        ];
+        for clip in clips {
+            let output = rendered(clip, &[freq_bp(0.0, 0.25)]);
+            let (first, last) = (&output.control_points[0], output.control_points.last());
+            assert_eq!(
+                (first.duration, first.amplitude, first.frequency),
+                (Duration::ZERO, 0.0, 0.25)
+            );
+            assert_eq!(last.map(|last| last.amplitude), Some(0.0));
+        }
+    }
+
+    #[test]
+    fn a_clip_that_starts_above_zero_has_its_strength_after_a_millisecond() {
+        assert_eq!(
+            amplitudes(&[amp_bp(0.0, 0.5), amp_bp(0.01, 1.0), amp_bp(0.02, 0.0)]),
+            [(0, 0.0), (1, 0.55), (10, 1.0), (20, 0.0)]
         );
     }
 
     #[test]
     fn the_last_millisecond_is_zero_and_the_one_before_keeps_the_strength() {
         let ends_at_half = [amp_bp(0.0, 0.5), amp_bp(0.01, 0.5)];
-        let expected = [(0, 0.5), (9, 0.5), (10, 0.0)];
+        let expected = [(0, 0.0), (1, 0.5), (9, 0.5), (10, 0.0)];
         assert_eq!(amplitudes(&ends_at_half), expected);
 
         let jumps_to_zero = [amp_bp(0.0, 0.5), amp_bp(0.01, 0.5), amp_bp(0.01, 0.0)];
@@ -517,7 +551,7 @@ mod tests {
         );
         assert_eq!(
             amplitudes(&[amp_bp(0.0, 0.5), amp_bp(0.0007, 1.0)]),
-            [(0, 0.5), (1, 0.0)]
+            [(0, 0.0), (1, 0.0)]
         );
     }
 
@@ -532,7 +566,8 @@ mod tests {
                 amp_bp(1.1008, 0.0),
             ]),
             [
-                (0, 0.5),
+                (0, 0.0),
+                (1, 0.5),
                 (399, 0.5),
                 (400, 0.5),
                 (401, 1.0),
@@ -540,6 +575,34 @@ mod tests {
                 (1000, 0.0)
             ]
         );
+    }
+
+    // As f32, 0.799 + 0.256 is one step after 1.055
+    #[test]
+    fn a_jump_is_on_its_millisecond_in_a_clip_that_starts_later() {
+        assert_eq!(
+            amplitudes(&[
+                amp_bp(0.799, 0.0),
+                amp_bp(1.055, 0.0),
+                amp_bp(1.055, 1.0),
+                amp_bp(1.555, 0.0),
+            ]),
+            [(0, 0.0), (255, 0.0), (256, 0.0), (257, 0.998), (756, 0.0)]
+        );
+    }
+
+    #[test]
+    fn a_hit_at_the_start_has_its_strength_after_a_millisecond() {
+        let clip = TestClip {
+            amplitude: &[emphasis_bp(0.0, 0.4, 1.0, 0.5), amp_bp(0.1, 0.0)],
+            frequency: &[],
+        };
+        let clip = haptic_data::write_emphasis_into_envelopes(clip.into());
+        let output = render_pwle(&clip, PwleRenderSettings::default()).unwrap();
+        let points = envelope(&output.control_points);
+        assert_eq!(points[0], (0, 0.0, 0.99));
+        assert_eq!((points[1].0, points[1].1), (1, 1.0));
+        assert_eq!(points[2], (20, 1.0, 0.5));
     }
 
     #[test]
@@ -565,7 +628,8 @@ mod tests {
         assert_eq!(
             envelope(&output.control_points),
             [
-                (0, 1.0, 0.0),
+                (0, 0.0, 0.0),
+                (1, 1.0, 0.002),
                 (500, 1.0, 1.0),
                 (999, 1.0, 0.002),
                 (1000, 0.0, 0.0)
@@ -580,13 +644,13 @@ mod tests {
             &[freq_bp(0.25, 0.5), freq_bp(1.5, 1.0)],
         );
         assert_eq!(
-            control_points(&output),
+            envelope(&output.control_points),
             [
                 (0, 0.0, 0.5),
                 (250, 0.25, 0.5),
-                (750, 1.0, 0.8),
-                (500, 0.5, 1.0),
-                (500, 0.0, 1.0)
+                (1000, 1.0, 0.8),
+                (1500, 0.5, 1.0),
+                (2000, 0.0, 1.0)
             ]
         );
     }
@@ -598,7 +662,8 @@ mod tests {
         assert_eq!(
             envelope(&rendered(&steady, &jump).control_points),
             [
-                (0, 1.0, 0.25),
+                (0, 0.0, 0.25),
+                (1, 0.999, 0.25),
                 (499, 0.501, 0.25),
                 (500, 0.5, 0.25),
                 (501, 0.499, 1.0),
@@ -627,7 +692,8 @@ mod tests {
         assert_eq!(
             envelope(&rendered(&drop, &jump).control_points),
             [
-                (0, 1.0, 0.25),
+                (0, 0.0, 0.25),
+                (1, 1.0, 0.25),
                 (499, 1.0, 0.25),
                 (500, 1.0, 0.25),
                 (501, 0.499, 1.0),
@@ -642,7 +708,10 @@ mod tests {
             &[amp_bp(1.0, 0.5), amp_bp(2.0, 0.0)],
             &[freq_bp(0.0, 0.0), freq_bp(4.0, 1.0)],
         );
-        assert_eq!(control_points(&output), [(0, 0.5, 0.25), (1000, 0.0, 0.5)]);
+        assert_eq!(
+            envelope(&output.control_points),
+            [(0, 0.0, 0.25), (1, 0.499, 0.25), (1000, 0.0, 0.5)]
+        );
     }
 
     #[test]
@@ -653,7 +722,7 @@ mod tests {
         };
         let output = render_pwle(&clip.into(), PwleRenderSettings { gain: 0.5 }).unwrap();
         let amplitudes: Vec<f32> = output.control_points.iter().map(|p| p.amplitude).collect();
-        assert_eq!(amplitudes, [0.5, 0.25, 0.0, 0.0]);
+        assert_eq!(amplitudes, [0.0, 0.4995, 0.25, 0.0, 0.0]);
     }
 
     // The Node binding takes a clip without validating it
@@ -666,12 +735,12 @@ mod tests {
             freq_bp(0.0, 1.0),
         ];
         let output = rendered(&[amp_bp(0.0, 1.0), amp_bp(1.0, 0.0)], &backwards);
-        assert_eq!(output.control_point_durations_ms(), [0, 749, 1, 1, 249]);
+        assert_eq!(output.control_point_durations_ms(), [0, 1, 748, 1, 1, 249]);
 
         let amplitude = [amp_bp(0.0, 1.0), amp_bp(1.0, 1.0), amp_bp(0.5, 0.0)];
         let frequency = [freq_bp(0.75, 0.0), freq_bp(2.0, 1.0)];
         let output = rendered(&amplitude, &frequency);
-        assert_eq!(output.control_point_durations_ms(), [0, 750, 249, 1]);
+        assert_eq!(output.control_point_durations_ms(), [0, 1, 749, 249, 1]);
         let points = combined_points(&amplitude, &frequency, 1.0);
         assert_eq!((points[3].time, points[3].frequency), (1.0, 0.0));
     }
@@ -686,7 +755,7 @@ mod tests {
             ],
             &[freq_bp(0.25, 0.0), freq_bp(0.5, 1.0), freq_bp(0.75, 0.0)],
         );
-        assert_eq!(output.control_points.len(), 5);
+        assert_eq!(output.control_points.len(), 6);
         assert_eq!(output.transients.len(), 1);
         assert_duration_approx_eq(output.transients[0].time, 500.0);
     }
@@ -694,35 +763,45 @@ mod tests {
     #[test]
     fn gain_scales_amplitude() {
         let clip = TestClip {
-            amplitude: &[amp_bp(0.0, 0.5), amp_bp(0.5, 1.0), amp_bp(1.0, 0.0)],
+            amplitude: &[
+                amp_bp(0.0, 0.0),
+                amp_bp(0.25, 0.5),
+                amp_bp(0.5, 1.0),
+                amp_bp(1.0, 0.0),
+            ],
             frequency: &[],
         };
 
         let output = render_pwle(&clip.into(), PwleRenderSettings { gain: 0.5 }).unwrap();
         let points = &output.control_points;
 
-        assert_eq!(points.len(), 3);
-        assert_approx_eq!(points[0].amplitude, 0.25);
-        assert_approx_eq!(points[1].amplitude, 0.5);
+        assert_eq!(points.len(), 4);
+        assert_approx_eq!(points[1].amplitude, 0.25);
+        assert_approx_eq!(points[2].amplitude, 0.5);
         // Trailing zero required by PWLE spec
-        assert_approx_eq!(points[2].amplitude, 0.0);
+        assert_approx_eq!(points[3].amplitude, 0.0);
     }
 
     #[test]
     fn gain_clamps_amplitude() {
         let clip = TestClip {
-            amplitude: &[amp_bp(0.0, 0.5), amp_bp(0.5, 1.0), amp_bp(1.0, 0.0)],
+            amplitude: &[
+                amp_bp(0.0, 0.0),
+                amp_bp(0.25, 0.5),
+                amp_bp(0.5, 1.0),
+                amp_bp(1.0, 0.0),
+            ],
             frequency: &[],
         };
 
         let output = render_pwle(&clip.into(), PwleRenderSettings { gain: 1.5 }).unwrap();
         let points = &output.control_points;
 
-        assert_eq!(points.len(), 3);
-        assert_approx_eq!(points[0].amplitude, 0.75);
-        assert_approx_eq!(points[1].amplitude, 1.0);
+        assert_eq!(points.len(), 4);
+        assert_approx_eq!(points[1].amplitude, 0.75);
+        assert_approx_eq!(points[2].amplitude, 1.0);
         // Trailing zero required by PWLE spec
-        assert_approx_eq!(points[2].amplitude, 0.0);
+        assert_approx_eq!(points[3].amplitude, 0.0);
     }
 
     #[test]
@@ -739,13 +818,14 @@ mod tests {
         let output = render_pwle(&clip.into(), PwleRenderSettings::default()).unwrap();
         let points = &output.control_points;
 
-        // 3 continuous breakpoints + 1 trailing zero = 4 control points
+        // 3 continuous breakpoints + a zero at the start and at the end = 5 control points
         // (no extra points inserted for emphasis)
-        assert_eq!(points.len(), 4);
-        assert_approx_eq!(points[0].amplitude, 0.5);
+        assert_eq!(points.len(), 5);
+        assert_approx_eq!(points[0].amplitude, 0.0);
         assert_approx_eq!(points[1].amplitude, 0.5);
         assert_approx_eq!(points[2].amplitude, 0.5);
-        assert_approx_eq!(points[3].amplitude, 0.0);
+        assert_approx_eq!(points[3].amplitude, 0.5);
+        assert_approx_eq!(points[4].amplitude, 0.0);
 
         // Transient is collected separately
         assert_eq!(output.transients.len(), 1);
@@ -867,7 +947,7 @@ mod tests {
 
         let output = render_pwle(&clip.into(), PwleRenderSettings { gain: 0.5 }).unwrap();
 
-        assert_eq!(output.control_points.len(), 2);
-        assert_eq!(output.control_points[1].amplitude, 0.0);
+        assert_eq!(output.control_points.len(), 3);
+        assert_eq!(output.control_points[2].amplitude, 0.0);
     }
 }
