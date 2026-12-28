@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use haptic_data::HapticData;
 use haptic_data::interpolate_breakpoints;
+use haptic_data::v1::AmplitudeBreakpoint;
 use haptic_data::v1::FrequencyBreakpoint;
 use serde::Deserialize;
 use serde::Serialize;
@@ -120,12 +121,69 @@ fn interpolate_frequency(breakpoints: &[FrequencyBreakpoint], next: usize, time:
     }
 }
 
+struct TimedPoint {
+    time: f32,
+    amplitude: f32,
+    frequency: f32,
+}
+
+/// The two curves as one list of points, at the times of the breakpoints of both
+///
+/// A frequency breakpoint outside the amplitude envelope adds none, nor does one whose time goes
+/// back. Where both curves have breakpoints at the same time, they are paired in their order.
+fn combined_points(
+    amp_envelope: &[AmplitudeBreakpoint],
+    freq_envelope: &[FrequencyBreakpoint],
+    gain: f32,
+) -> Vec<TimedPoint> {
+    let timed_point = |time: f32, amplitude: f32, frequency: f32| {
+        let mut amplitude = (amplitude * gain).clamp(0.0, 1.0);
+        if amplitude < 1.0 / 255.0 {
+            amplitude = 0.0;
+        }
+        TimedPoint {
+            time,
+            amplitude,
+            frequency,
+        }
+    };
+
+    let mut points: Vec<TimedPoint> = Vec::new();
+    // The first frequency breakpoint that has no control point yet
+    let mut next_freq = 0;
+
+    for (index, bp) in amp_envelope.iter().enumerate() {
+        let previous = index.checked_sub(1).map(|index| &amp_envelope[index]);
+
+        while let Some(freq) = freq_envelope.get(next_freq)
+            && freq.time < bp.time
+        {
+            if let Some(previous) = previous
+                && points.last().is_some_and(|last| last.time <= freq.time)
+            {
+                let amplitude = interpolate_breakpoints(previous, bp, freq.time).amplitude;
+                points.push(timed_point(freq.time, amplitude, freq.frequency));
+            }
+            next_freq += 1;
+        }
+
+        let frequency = match freq_envelope.get(next_freq) {
+            Some(freq) if freq.time == bp.time => {
+                next_freq += 1;
+                freq.frequency
+            }
+            _ => interpolate_frequency(freq_envelope, next_freq, bp.time),
+        };
+        points.push(timed_point(bp.time, bp.amplitude, frequency));
+    }
+    points
+}
+
 /// Renders haptic data into PWLE control points and transients
 ///
 /// Outputs a PWLE control point at the time of each amplitude breakpoint, and of each frequency
-/// breakpoint within the amplitude envelope, with the other value interpolated. Where both have
-/// breakpoints at the same time, they are paired in their order. Transient (emphasis) events are
-/// collected separately rather than being emulated as amplitude curve spikes.
+/// breakpoint within the amplitude envelope, with the other value interpolated. Transient
+/// (emphasis) events are collected separately rather than being emulated as amplitude curve spikes.
 ///
 /// A control point amplitude below 1/255 becomes exactly 0.0, however short the silence, because the
 /// system turns the motor off only at exactly 0, and after an envelope the motor is busy for only
@@ -145,60 +203,14 @@ pub fn render_pwle(
     }
 
     let gain = render_settings.gain;
-
-    struct TimedPoint {
-        time: f32,
-        amplitude: f32,
-        frequency: f32,
-    }
-
-    let mut points: Vec<TimedPoint> = Vec::new();
+    let mut points = combined_points(amp_envelope, freq_envelope, gain);
     let mut transients: Vec<PwleTransient> = Vec::new();
 
-    let timed_point = |time: f32, amplitude: f32, frequency: f32| {
-        let mut amplitude = (amplitude * gain).clamp(0.0, 1.0);
-        if amplitude < 1.0 / 255.0 {
-            amplitude = 0.0;
-        }
-        TimedPoint {
-            time,
-            amplitude,
-            frequency,
-        }
-    };
-
-    // The first frequency breakpoint that has no control point yet
-    let mut next_freq = 0;
-
-    for (index, bp) in amp_envelope.iter().enumerate() {
-        let time = bp.time;
-        let previous = index.checked_sub(1).map(|index| &amp_envelope[index]);
-
-        while let Some(freq) = freq_envelope.get(next_freq)
-            && freq.time < time
-        {
-            if let Some(previous) = previous
-                && points.last().is_some_and(|last| last.time <= freq.time)
-            {
-                let amplitude = interpolate_breakpoints(previous, bp, freq.time).amplitude;
-                points.push(timed_point(freq.time, amplitude, freq.frequency));
-            }
-            next_freq += 1;
-        }
-
-        let frequency = match freq_envelope.get(next_freq) {
-            Some(freq) if freq.time == time => {
-                next_freq += 1;
-                freq.frequency
-            }
-            _ => interpolate_frequency(freq_envelope, next_freq, time),
-        };
-        points.push(timed_point(time, bp.amplitude, frequency));
-
+    for bp in amp_envelope {
         if let Some(emphasis) = &bp.emphasis {
             transients.push(PwleTransient {
                 amplitude: (emphasis.amplitude * gain).clamp(0.0, 1.0),
-                time: duration_from_secs(time)?,
+                time: duration_from_secs(bp.time)?,
             });
         }
     }
@@ -244,7 +256,6 @@ mod tests {
     use haptic_data::test_utils::amp_bp;
     use haptic_data::test_utils::emphasis_bp;
     use haptic_data::test_utils::freq_bp;
-    use haptic_data::v1::AmplitudeBreakpoint;
 
     use super::*;
 
