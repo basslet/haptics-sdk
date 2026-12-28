@@ -7,9 +7,9 @@
 
 use std::time::Duration;
 
-use haptic_data::Breakpoint;
 use haptic_data::HapticData;
 use haptic_data::interpolate_breakpoints;
+use haptic_data::v1::AmplitudeBreakpoint;
 use haptic_data::v1::FrequencyBreakpoint;
 use serde::Deserialize;
 use serde::Serialize;
@@ -109,34 +109,81 @@ impl Default for PwleRenderSettings {
     }
 }
 
-/// Interpolates the frequency value from the frequency envelope at a given time
-fn interpolate_frequency(frequency_envelope: Option<&[FrequencyBreakpoint]>, time: f32) -> f32 {
-    match frequency_envelope {
-        None | Some([]) => 0.0,
-        Some([only]) => only.frequency,
-        Some(freqs @ [first, .., last]) => {
-            if time <= first.time {
-                return first.frequency;
-            }
-            if time >= last.time {
-                return last.frequency;
-            }
-            for window in freqs.windows(2) {
-                let (a, b) = (&window[0], &window[1]);
-                if time >= a.time() && time <= b.time() {
-                    return interpolate_breakpoints(a, b, time).frequency;
-                }
-            }
-            last.frequency
+/// The frequency at a given time, on the line to the breakpoint `next` from the one before it
+fn interpolate_frequency(breakpoints: &[FrequencyBreakpoint], next: usize, time: f32) -> f32 {
+    let previous = next.checked_sub(1).map(|index| &breakpoints[index]);
+    match (previous, breakpoints.get(next)) {
+        (Some(a), Some(b)) if a.time <= time && time <= b.time => {
+            interpolate_breakpoints(a, b, time).frequency
         }
+        (Some(only), _) | (None, Some(only)) => only.frequency,
+        (None, None) => 0.0,
     }
+}
+
+struct TimedPoint {
+    time: f32,
+    amplitude: f32,
+    frequency: f32,
+}
+
+/// The two curves as one list of points, at the times of the breakpoints of both
+///
+/// A frequency breakpoint outside the amplitude envelope adds none, nor does one whose time goes
+/// back. Where both curves have breakpoints at the same time, they are paired in their order.
+fn combined_points(
+    amp_envelope: &[AmplitudeBreakpoint],
+    freq_envelope: &[FrequencyBreakpoint],
+    gain: f32,
+) -> Vec<TimedPoint> {
+    let timed_point = |time: f32, amplitude: f32, frequency: f32| {
+        let mut amplitude = (amplitude * gain).clamp(0.0, 1.0);
+        if amplitude < 1.0 / 255.0 {
+            amplitude = 0.0;
+        }
+        TimedPoint {
+            time,
+            amplitude,
+            frequency,
+        }
+    };
+
+    let mut points: Vec<TimedPoint> = Vec::new();
+    // The first frequency breakpoint that has no control point yet
+    let mut next_freq = 0;
+
+    for (index, bp) in amp_envelope.iter().enumerate() {
+        let previous = index.checked_sub(1).map(|index| &amp_envelope[index]);
+
+        while let Some(freq) = freq_envelope.get(next_freq)
+            && freq.time < bp.time
+        {
+            if let Some(previous) = previous
+                && points.last().is_some_and(|last| last.time <= freq.time)
+            {
+                let amplitude = interpolate_breakpoints(previous, bp, freq.time).amplitude;
+                points.push(timed_point(freq.time, amplitude, freq.frequency));
+            }
+            next_freq += 1;
+        }
+
+        let frequency = match freq_envelope.get(next_freq) {
+            Some(freq) if freq.time == bp.time => {
+                next_freq += 1;
+                freq.frequency
+            }
+            _ => interpolate_frequency(freq_envelope, next_freq, bp.time),
+        };
+        points.push(timed_point(bp.time, bp.amplitude, frequency));
+    }
+    points
 }
 
 /// Renders haptic data into PWLE control points and transients
 ///
-/// Walks through the amplitude envelope breakpoints and outputs them as PWLE control points with
-/// interpolated frequency values. Transient (emphasis) events are collected separately rather than
-/// being emulated as amplitude curve spikes.
+/// Outputs a PWLE control point at the time of each amplitude breakpoint, and of each frequency
+/// breakpoint within the amplitude envelope, with the other value interpolated. Transient
+/// (emphasis) events are collected separately rather than being emulated as amplitude curve spikes.
 ///
 /// A control point amplitude below 1/255 becomes exactly 0.0, however short the silence, because the
 /// system turns the motor off only at exactly 0, and after an envelope the motor is busy for only
@@ -145,8 +192,9 @@ pub fn render_pwle(
     haptic_data: &HapticData,
     render_settings: PwleRenderSettings,
 ) -> std::result::Result<PwleOutput, Error> {
-    let amp_envelope = &haptic_data.signals.continuous.envelopes.amplitude;
-    let freq_envelope = &haptic_data.signals.continuous.envelopes.frequency;
+    let envelopes = &haptic_data.signals.continuous.envelopes;
+    let amp_envelope = &envelopes.amplitude;
+    let freq_envelope = envelopes.frequency.as_deref().unwrap_or_default();
 
     if amp_envelope.len() < 2 {
         return Err(Error::InvalidHapticData(
@@ -155,34 +203,14 @@ pub fn render_pwle(
     }
 
     let gain = render_settings.gain;
-
-    struct TimedPoint {
-        time: f32,
-        amplitude: f32,
-        frequency: f32,
-    }
-
-    let mut points: Vec<TimedPoint> = Vec::new();
+    let mut points = combined_points(amp_envelope, freq_envelope, gain);
     let mut transients: Vec<PwleTransient> = Vec::new();
 
-    for bp in amp_envelope.iter() {
-        let time = bp.time;
-        let freq = interpolate_frequency(freq_envelope.as_deref(), time);
-        let mut continuous_amplitude = (bp.amplitude * gain).clamp(0.0, 1.0);
-        if continuous_amplitude < 1.0 / 255.0 {
-            continuous_amplitude = 0.0;
-        }
-
-        points.push(TimedPoint {
-            time,
-            amplitude: continuous_amplitude,
-            frequency: freq,
-        });
-
+    for bp in amp_envelope {
         if let Some(emphasis) = &bp.emphasis {
             transients.push(PwleTransient {
                 amplitude: (emphasis.amplitude * gain).clamp(0.0, 1.0),
-                time: duration_from_secs(time)?,
+                time: duration_from_secs(bp.time)?,
             });
         }
     }
@@ -289,6 +317,158 @@ mod tests {
         assert_duration_approx_eq(points[3].duration, 0.0);
 
         assert!(output.transients.is_empty());
+    }
+
+    fn rendered(
+        amplitude: &[AmplitudeBreakpoint],
+        frequency: &[FrequencyBreakpoint],
+    ) -> PwleOutput {
+        let clip = TestClip {
+            amplitude,
+            frequency,
+        };
+        render_pwle(&clip.into(), PwleRenderSettings::default()).unwrap()
+    }
+
+    /// Duration in ms, amplitude and frequency of each control point
+    fn control_points(output: &PwleOutput) -> Vec<(u64, f32, f32)> {
+        let durations = output.control_point_durations_ms();
+        let points = output.control_points.iter();
+        points
+            .zip(durations)
+            .map(|(point, ms)| (ms, point.amplitude, point.frequency))
+            .collect()
+    }
+
+    // https://github.com/basslet/haptics-sdk/issues/53
+    #[test]
+    fn a_frequency_change_between_two_amplitude_points_is_kept() {
+        let output = rendered(
+            &[amp_bp(0.0, 1.0), amp_bp(1.0, 1.0)],
+            &[freq_bp(0.0, 0.0), freq_bp(0.5, 1.0), freq_bp(1.0, 0.0)],
+        );
+        assert_eq!(
+            control_points(&output),
+            [
+                (0, 1.0, 0.0),
+                (500, 1.0, 1.0),
+                (500, 1.0, 0.0),
+                (0, 0.0, 0.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_frequency_point_takes_its_amplitude_from_the_line_it_is_on() {
+        let output = rendered(
+            &[amp_bp(0.0, 0.0), amp_bp(1.0, 1.0), amp_bp(2.0, 0.0)],
+            &[freq_bp(0.25, 0.5), freq_bp(1.5, 1.0)],
+        );
+        assert_eq!(
+            control_points(&output),
+            [
+                (0, 0.0, 0.5),
+                (250, 0.25, 0.5),
+                (750, 1.0, 0.8),
+                (500, 0.5, 1.0),
+                (500, 0.0, 1.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_jump_keeps_the_order_of_its_two_points() {
+        let steady = [amp_bp(0.0, 1.0), amp_bp(1.0, 0.0)];
+        let jump = [freq_bp(0.0, 0.0), freq_bp(0.5, 0.25), freq_bp(0.5, 1.0)];
+        assert_eq!(
+            control_points(&rendered(&steady, &jump)),
+            [
+                (0, 1.0, 0.0),
+                (500, 0.5, 0.25),
+                (0, 0.5, 1.0),
+                (500, 0.0, 1.0)
+            ]
+        );
+
+        // With one amplitude point at that time, and with a jump of the amplitude there
+        let peak = [amp_bp(0.0, 0.0), amp_bp(0.5, 1.0), amp_bp(1.0, 0.0)];
+        assert_eq!(
+            control_points(&rendered(&peak, &jump)),
+            [
+                (0, 0.0, 0.0),
+                (500, 1.0, 0.25),
+                (0, 1.0, 1.0),
+                (500, 0.0, 1.0)
+            ]
+        );
+        let drop = [
+            amp_bp(0.0, 1.0),
+            amp_bp(0.5, 1.0),
+            amp_bp(0.5, 0.5),
+            amp_bp(1.0, 0.0),
+        ];
+        assert_eq!(
+            control_points(&rendered(&drop, &jump)),
+            [
+                (0, 1.0, 0.0),
+                (500, 1.0, 0.25),
+                (0, 0.5, 1.0),
+                (500, 0.0, 1.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn frequency_points_outside_the_clip_add_no_point() {
+        let output = rendered(
+            &[amp_bp(1.0, 0.5), amp_bp(2.0, 0.0)],
+            &[freq_bp(0.0, 0.0), freq_bp(4.0, 1.0)],
+        );
+        assert_eq!(control_points(&output), [(0, 0.5, 0.25), (1000, 0.0, 0.5)]);
+    }
+
+    #[test]
+    fn a_frequency_point_gets_the_gain_and_the_silence_below_1_of_255() {
+        let clip = TestClip {
+            amplitude: &[amp_bp(0.0, 1.0), amp_bp(1.0, 0.0)],
+            frequency: &[freq_bp(0.5, 0.0), freq_bp(0.995, 1.0)],
+        };
+        let output = render_pwle(&clip.into(), PwleRenderSettings { gain: 0.5 }).unwrap();
+        let amplitudes: Vec<f32> = output.control_points.iter().map(|p| p.amplitude).collect();
+        assert_eq!(amplitudes, [0.5, 0.25, 0.0, 0.0]);
+    }
+
+    // The Node binding takes a clip without validating it
+    #[test]
+    fn times_out_of_order_do_not_make_the_envelope_longer() {
+        let backwards = [
+            freq_bp(0.75, 0.0),
+            freq_bp(0.75, 1.0),
+            freq_bp(0.125, 0.0),
+            freq_bp(0.0, 1.0),
+        ];
+        let output = rendered(&[amp_bp(0.0, 1.0), amp_bp(1.0, 0.0)], &backwards);
+        assert_eq!(output.control_point_durations_ms(), [0, 750, 0, 250]);
+
+        let amplitude = [amp_bp(0.0, 1.0), amp_bp(1.0, 1.0), amp_bp(0.5, 0.0)];
+        let output = rendered(&amplitude, &[freq_bp(0.75, 0.0), freq_bp(2.0, 1.0)]);
+        assert_eq!(output.control_point_durations_ms(), [0, 750, 250, 0]);
+        assert_eq!(output.control_points[3].frequency, 0.0);
+    }
+
+    #[test]
+    fn an_emphasis_is_counted_once_where_a_frequency_point_falls_on_it() {
+        let output = rendered(
+            &[
+                amp_bp(0.0, 0.5),
+                emphasis_bp(0.5, 0.5, 1.0, 0.0),
+                amp_bp(1.0, 0.0),
+            ],
+            &[freq_bp(0.25, 0.0), freq_bp(0.5, 1.0), freq_bp(0.75, 0.0)],
+        );
+        assert_eq!(output.control_points.len(), 5);
+        assert_eq!(output.transients.len(), 1);
+        assert_duration_approx_eq(output.transients[0].time, 500.0);
     }
 
     #[test]
