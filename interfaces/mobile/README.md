@@ -20,7 +20,7 @@ void haptics_free(char *text);
 | :--- | :--- | :--- |
 | `"ahap"` | Core Haptics on an iPhone | Two AHAP patterns, `continuous` and `transients` |
 | `"waveform"` | [`createWaveform`](https://developer.android.com/reference/android/os/VibrationEffect#createWaveform(long[],%20int[],%20int)) on Android 8 and later | `amplitudes` from 0 to 255 and `timings` in ms |
-| `"envelope"` | [`WaveformEnvelopeBuilder`](https://developer.android.com/reference/android/os/VibrationEffect.WaveformEnvelopeBuilder) on Android 16 and later | `control_points`, each with `amplitude` and `frequency` from 0 to 1 and `duration_ms` since the point before. Android envelopes have no emphasis, so it is written into the points as short hits |
+| `"envelope"` | [`WaveformEnvelopeBuilder`](https://developer.android.com/reference/android/os/VibrationEffect.WaveformEnvelopeBuilder) on Android 16 and later | `control_points`, each with `amplitude` and `frequency` from 0 to 1 and `duration_ms` since the point before, in whole milliseconds. The envelope starts and ends at 0. Only the first point has 0 ms, and an app can always skip it, but sets its frequency as the initial one (`setInitialFrequencyHz`); a clip shorter than 0.5 ms has no other. Android envelopes have no emphasis, so it is written into the points as short hits |
 
 The two for Android are there with the feature `android`. An envelope still has to be fitted to the phone: its range of frequencies, and its shortest and longest point.
 
