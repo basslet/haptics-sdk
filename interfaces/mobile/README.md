@@ -14,7 +14,7 @@ char *haptics_render(const char *haptic, const char *target);
 void haptics_free(char *text);
 ```
 
-`haptic` is the text of a `.haptic` file. The only `target` is `"ahap"`, for Core Haptics on an iPhone: JSON with two AHAP patterns, `continuous` and `transients`. A clip that is not valid, or longer than an hour, gives `NULL`; nothing the function is given ends the app.
+`haptic` is the text of a `.haptic` file. The only `target` is `"ahap"`, for Core Haptics on an iPhone: JSON with two AHAP patterns, `continuous` and `transients`. A clip that is not valid, or longer than an hour, gives `NULL`; a damaged clip does not end the app. Memory grows with the text, up to about nine times its size as measured, so limit what you take from others.
 
 It renders and does not play: engines, loops and sound are the app's.
 
@@ -24,6 +24,8 @@ It renders and does not play: engines, loops and sound are the app's.
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 cargo build --release --package haptics_sdk_mobile --target aarch64-apple-ios
 ```
+
+For the simulator, build and link `aarch64-apple-ios-sim` the same way.
 
 Link `target/aarch64-apple-ios/release/libhaptics_sdk.a` (`-lhaptics_sdk`) and add `interfaces/mobile/include` to the import paths; Swift then says `import HapticsSDK`. The [iPhone app of Haptics Studio](https://github.com/basslet/haptics-studio/tree/main/companion/ios) does this in a build step.
 

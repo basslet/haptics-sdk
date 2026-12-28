@@ -19,6 +19,9 @@ use haptic_data::ahap::SplitAhap;
 use haptic_data::from_json;
 use haptic_data::v1::ValidationMode;
 
+#[cfg(panic = "abort")]
+compile_error!("haptics_render needs panic=unwind to return null");
+
 /// A rendering grows with the length of the clip, so a damaged time must not fill the memory.
 const LONGEST: Duration = Duration::from_secs(3600);
 
@@ -126,7 +129,7 @@ mod tests {
             ahap(&json["continuous"]),
             reference("3_points_continuous.ahap")
         );
-        assert_eq!(json["transients"], Value::Null);
+        assert_eq!(json.get("transients"), Some(&Value::Null));
     }
 
     fn lasting(seconds: &str) -> String {
