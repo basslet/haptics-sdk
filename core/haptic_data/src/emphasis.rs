@@ -50,7 +50,7 @@ struct Point {
 ///
 /// An emphasis of strength above 0 becomes a short hit after a short silence, with a frequency
 /// sweep. The clip keeps its first and last time, so a hit close to the end starts earlier. Hits
-/// close to each other are shortened, and those within 1 ms become the stronger one.
+/// close to each other are shortened, and those that start within 1 ms become the stronger one.
 /// Outside the hits both curves stay as they are; where the clip has no frequency curve, the one
 /// that is added has the frequency 0. A clip without emphasis above 0 only loses its emphasis
 /// marks, so a second call changes nothing.
@@ -179,8 +179,11 @@ fn stretches(hits: &[Hit], first: i64, end: i64) -> Vec<Vec<Point>> {
         let Some(stretch) = stretches.last_mut() else {
             continue;
         };
+        if silence < quiet_to {
+            stretch.push(set(silence, 0.0, SWEEP_FROM));
+        }
         if silence <= quiet_to {
-            stretch.extend([silence, quiet_to].map(|at| set(at, 0.0, SWEEP_FROM)));
+            stretch.push(set(quiet_to, 0.0, SWEEP_FROM));
         }
         stretch.push(set(hit.start, hit.strength, SWEEP_FROM));
         stretch.push(set(hit.start + hit.length, hit.strength, SWEEP_TO));
@@ -492,6 +495,11 @@ mod tests {
                 (515.0, 0.0),
                 (516.0, 0.9)
             ]
+        );
+        // 4 ms apart: room for one point of silence
+        assert_eq!(
+            amplitudes(&two_hits((0.5, 1.0), (0.504, 0.6)))[4..8],
+            [(500.0, 1.0), (502.0, 1.0), (503.0, 0.0), (504.0, 0.9)]
         );
         // 3 ms apart: no room for silence
         assert_eq!(
