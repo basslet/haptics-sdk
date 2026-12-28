@@ -6,6 +6,9 @@
 #![deny(missing_docs)]
 #![deny(warnings)]
 
+#[cfg(feature = "android")]
+mod jni;
+
 use std::ffi::CStr;
 use std::ffi::CString;
 use std::ffi::c_char;
@@ -17,6 +20,10 @@ use haptic_data::ahap::Ahap;
 use haptic_data::ahap::SplitAhap;
 use haptic_data::from_json;
 use haptic_data::v1::ValidationMode;
+#[cfg(feature = "android")]
+use haptic_renderer::PwleRenderSettings;
+#[cfg(feature = "android")]
+use haptic_renderer::WaveformRenderSettings;
 
 #[cfg(panic = "abort")]
 compile_error!("haptics_render needs panic=unwind to return null");
@@ -64,6 +71,33 @@ fn render(haptic: &str, target: &str) -> Option<String> {
             Some(format!(
                 r#"{{"continuous":{continuous},"transients":{transients}}}"#
             ))
+        }
+        #[cfg(feature = "android")]
+        "waveform" => {
+            let waveform =
+                haptic_renderer::render_waveform(&data, WaveformRenderSettings::default()).ok()?;
+            let amplitudes = serde_json::to_string(&waveform.amplitudes).ok()?;
+            let timings = serde_json::to_string(&waveform.timings_ms).ok()?;
+            Some(format!(
+                r#"{{"amplitudes":{amplitudes},"timings":{timings}}}"#
+            ))
+        }
+        #[cfg(feature = "android")]
+        "envelope" => {
+            let data = haptic_data::write_emphasis_into_envelopes(data);
+            let envelope =
+                haptic_renderer::render_pwle(&data, PwleRenderSettings::default()).ok()?;
+            let durations = envelope.control_point_durations_ms();
+            // Text at once: a JSON object for each point took nine times the memory.
+            let mut text = String::from(r#"{"control_points":["#);
+            for (index, (point, ms)) in envelope.control_points.iter().zip(durations).enumerate() {
+                let comma = if index == 0 { "" } else { "," };
+                let (amplitude, frequency) = (point.amplitude, point.frequency);
+                text += &format!(
+                    r#"{comma}{{"amplitude":{amplitude},"frequency":{frequency},"duration_ms":{ms}}}"#
+                );
+            }
+            Some(text + "]}")
         }
         _ => None,
     }
@@ -144,6 +178,50 @@ mod tests {
             r#"{{"version":{{"major":1,"minor":0,"patch":0}},"signals":{{"continuous":{{"envelopes":
             {{"amplitude":[{{"time":0,"amplitude":1}},{{"time":{seconds},"amplitude":1}}]}}}}}}}}"#
         )
+    }
+
+    /// A clip of 1 s at a steady 0.4 with one emphasis in the middle
+    #[cfg(feature = "android")]
+    const ONE_HIT: &str = r#"{"version":{"major":1,"minor":0,"patch":0},"signals":{"continuous":
+        {"envelopes":{"amplitude":[{"time":0,"amplitude":0.4},
+        {"time":0.5,"amplitude":0.4,"emphasis":{"amplitude":1,"frequency":0.5}},
+        {"time":1,"amplitude":0.4}],"frequency":[{"time":0,"frequency":0.2}]}}}}"#;
+
+    #[cfg(feature = "android")]
+    #[test]
+    fn a_clip_becomes_a_waveform_with_its_emphasis() {
+        let json = rendered(ONE_HIT, "waveform").unwrap();
+        let amplitudes: Vec<i32> = from_value(json["amplitudes"].clone()).unwrap();
+        let timings: Vec<i64> = from_value(json["timings"].clone()).unwrap();
+        assert_eq!(timings, [10; 100]);
+        assert_eq!(amplitudes[49..53], [102, 255, 255, 102]);
+    }
+
+    #[cfg(feature = "android")]
+    #[test]
+    fn a_clip_becomes_an_envelope_with_its_emphasis() {
+        let json = rendered(ONE_HIT, "envelope").unwrap();
+        let mut ms = 0;
+        let points = json["control_points"].as_array().unwrap().iter().map(|p| {
+            ms += p["duration_ms"].as_i64().unwrap();
+            let value = |key: &str| (p[key].as_f64().unwrap() * 100.0).round() as i64;
+            (ms, value("amplitude"), value("frequency"))
+        });
+        assert_eq!(
+            points.collect::<Vec<_>>(),
+            [
+                (0, 40, 20),
+                (489, 40, 20),
+                (490, 0, 99),
+                (499, 0, 99),
+                (500, 100, 99),
+                (520, 100, 50),
+                (521, 40, 20),
+                (1000, 40, 20),
+                // The renderer ends an envelope at 0
+                (1000, 0, 20)
+            ]
+        );
     }
 
     #[test]

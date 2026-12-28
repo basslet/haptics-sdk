@@ -25,4 +25,4 @@ test-all:
   just core/haptic_data_parametric/test
   just core/renderer_parametric/test
   just interfaces/studio/test
-  cargo test -p haptics_sdk_mobile
+  cargo test -p haptics_sdk_mobile --all-features

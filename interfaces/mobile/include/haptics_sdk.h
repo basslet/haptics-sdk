@@ -15,6 +15,7 @@ extern "C" {
  * @param target "ahap": JSON with the two AHAP patterns for Core Haptics, `continuous` and
  *        `transients`, which is null for a clip without emphasis. Play each on an engine of its
  *        own, so that the curves of the continuous pattern do not reach the transients.
+ *        "waveform" and "envelope", in a library built with the feature `android`: see README.md.
  * @return the rendering, to be freed with haptics_free, or NULL for a clip that is not valid. Do
  *         not change it before it is freed.
  */

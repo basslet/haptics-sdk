@@ -17,7 +17,7 @@ We welcome your pull requests. They are reviewed and merged in this repository.
 2. If you've added code that should be tested, add tests.
 3. If you've changed APIs, update the documentation.
 4. If you've changed a documentation page, run `node scripts/check_doc_links.js`. It checks links and the navigation block at the top of each page; `node scripts/check_doc_links.js --fix` writes the block. In a fork under another name, or a clone without an `origin`, set the environment variable `DOCS_REPO` to `haptics-sdk` before running it; an `origin` named after one of the three repositories still takes precedence.
-5. Make sure the tests pass: run `just` (see [Building](README.md#building)) and `cargo test --workspace`.
+5. Make sure the tests pass: run `just` (see [Building](README.md#building)) and `cargo test --workspace --all-features`.
 6. Keep code changes and documentation changes in separate commits, so code changes can be taken to other copies of this project without the docs.
 
 ## Issues
