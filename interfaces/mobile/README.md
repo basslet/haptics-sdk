@@ -48,7 +48,7 @@ rustup target add aarch64-linux-android
 ANDROID_NDK_HOME=<folder of the NDK> interfaces/mobile/build_android.sh <output folder> arm64-v8a
 ```
 
-It also takes `armeabi-v7a` and `x86_64`, with the Rust targets `armv7-linux-androideabi` and `x86_64-linux-android`. Both are untried.
+It also takes `armeabi-v7a` for 32-bit phones, with the Rust target `armv7-linux-androideabi`. That is untried.
 
 Add the output folder to the app's `jniLibs` and `interfaces/mobile/kotlin` to its Kotlin sources. Kotlin then calls `HapticsSdk.render(haptic, "envelope")`.
 

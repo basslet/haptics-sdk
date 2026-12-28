@@ -3,7 +3,7 @@
 #
 # Builds libhaptics_sdk.so for Android apps.
 #   ANDROID_NDK_HOME=<folder of the NDK> build_android.sh <output folder> <ABI>...
-# An ABI is arm64-v8a, armeabi-v7a or x86_64. Each gets a folder of its name in the output folder.
+# An ABI is arm64-v8a or armeabi-v7a. Each gets a folder of its name in the output folder.
 set -eu -o pipefail
 
 fail() {
@@ -28,7 +28,6 @@ for abi in "$@"; do
   case $abi in
     arm64-v8a) target=aarch64-linux-android clang=$target ;;
     armeabi-v7a) target=armv7-linux-androideabi clang=armv7a-linux-androideabi ;;
-    x86_64) target=x86_64-linux-android clang=$target ;;
     *) fail "The Haptics SDK is not built for $abi." ;;
   esac
   [ -d "$(rustc --print sysroot)/lib/rustlib/$target" ] ||
