@@ -82,18 +82,16 @@ fn render(haptic: &str, target: &str) -> Option<String> {
             let envelope =
                 haptic_renderer::render_pwle(&data, PwleRenderSettings::default()).ok()?;
             let durations = envelope.control_point_durations_ms();
-            let points = envelope
-                .control_points
-                .iter()
-                .zip(durations)
-                .map(|(point, ms)| {
-                    json!({
-                        "amplitude": point.amplitude,
-                        "frequency": point.frequency,
-                        "duration_ms": ms,
-                    })
-                });
-            Some(json!({"control_points": points.collect::<Vec<_>>()}).to_string())
+            // Text at once: a JSON object for each point took nine times the memory.
+            let mut text = String::from(r#"{"control_points":["#);
+            for (index, (point, ms)) in envelope.control_points.iter().zip(durations).enumerate() {
+                let comma = if index == 0 { "" } else { "," };
+                let (amplitude, frequency) = (point.amplitude, point.frequency);
+                text += &format!(
+                    r#"{comma}{{"amplitude":{amplitude},"frequency":{frequency},"duration_ms":{ms}}}"#
+                );
+            }
+            Some(text + "]}")
         }
         _ => None,
     }

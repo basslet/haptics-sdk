@@ -15,6 +15,7 @@ fail() {
 out=$1
 shift
 sdk="$(cd "$(dirname "$0")/../.." && pwd)"
+built="${CARGO_TARGET_DIR:-$sdk/target}"
 # The oldest Android with waveforms that have a strength
 api=26
 
@@ -40,7 +41,7 @@ for abi in "$@"; do
     "BINDGEN_EXTRA_CLANG_ARGS_$name=--sysroot=$tools/sysroot" \
     "CARGO_ENCODED_RUSTFLAGS=--remap-path-prefix=$HOME=/home" \
     cargo rustc --release --locked --package haptics_sdk_mobile --features android --lib \
-    --crate-type cdylib --target "$target" --manifest-path "$sdk/Cargo.toml"
+    --crate-type cdylib --target "$target" --manifest-path "$sdk/Cargo.toml" --target-dir "$built"
   mkdir -p "$out/$abi"
-  cp "${CARGO_TARGET_DIR:-$sdk/target}/$target/release/libhaptics_sdk.so" "$out/$abi/"
+  cp "$built/$target/release/libhaptics_sdk.so" "$out/$abi/"
 done
